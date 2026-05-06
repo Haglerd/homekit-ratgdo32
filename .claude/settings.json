@@ -13,7 +13,11 @@
       "Bash(ls /c/Users/<user>/.platformio/*)",
       "Bash(ls C:/Users/<user>/.platformio/*)",
       "Bash(curl -s http://<ratgdo-ip>/*)",
-      "Bash(curl -s --max-time * http://<ratgdo-ip>/*)"
+      "Bash(curl -s --max-time * http://<ratgdo-ip>/*)",
+      "Bash(/c/Users/<user>/.platformio/penv/Scripts/pio.exe *)",
+      "Bash(/c/Users/<user>/.platformio/penv/Scripts/platformio.exe *)",
+      "Bash(C:/Users/<user>/.platformio/penv/Scripts/pio.exe *)",
+      "Bash(C:/Users/<user>/.platformio/penv/Scripts/platformio.exe *)"
     ],
     "deny": [
       "Bash(rm -rf *)",
