@@ -107,3 +107,59 @@ Queue-hygiene pass after the .92 OTA. Code-verified each item's claimed status a
 The fork's bug fixes (R1-R4 in `audit-notes/UPSTREAM_CHERRY_PICK_PLAN.md`) are already shipped in the fork. Their upstream-applicability is tracked in audit-notes/ for awareness only — **fork work proceeds regardless of upstream interest**.
 
 **Hard rule:** No upstream PRs, no upstream issue filings, no cherry-picks to upstream. Issue #170 was filed historically; do not let it set precedent. Future agents reading this queue: if you find yourself drafting a `gh pr create --repo ratgdo/...`, STOP — that's not how this fork operates.
+
+### [P2] codebase-audit-2026-11-29-01 - blink_led() bypasses LED class, leaving led.currentState desynced on ESP32
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#207
+**Acceptance:** After blink_led() returns on ESP32, led.state() returns the same value as before the call (GPIO and tracked state agree).
+**Notes:** `src/provision.cpp`. Lines 41-50: raw digitalWrite(LED_BUILTIN, HIGH/LOW) used instead of led.on()/led.off(). On ESP32 LED_BUILTIN_ON_STATE=HIGH so loop ends with GPIO LOW (off) but led.currentState retains pre-blink value. Any subsequent led.state() read by HomeKit or SSE sees stale data until next LED event.
+
+### [P2] codebase-audit-2026-11-29-02 - JSON_REMOVE_NL macro calls strlen(s) on every loop iteration O(n ) over 2 KB buffer
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#208
+**Acceptance:** JSON_REMOVE_NL scans each character at most once (single pass, no strlen in loop condition).
+**Notes:** `src/json.h`. Lines 228-233: `for (unsigned int i = 0; i strlen(s); i++)` re-measures the full string each iteration. STATUS_JSON_BUFFER_SIZE is 2048; worst case 2 M character reads per call. Called 3 in web.cpp (lines 969, 3071, 3861). Fix: cache len before loop, or walk a pointer.
+
+### [P3] codebase-audit-2026-11-29-03 - set_state() and set_error() in provision.cpp are body-identical; only the TYPE byte differs
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#209
+**Acceptance:** A single parameterised function replaces both; callers pass the type byte and all 11-line logic lives in one place.
+**Notes:** `src/provision.cpp`. Lines 79-95 (set_state) and 114-129 (set_error) differ only in data 7 : TYPE_CURRENT_STATE vs TYPE_ERROR_STATE. Full 11-line body is duplicated verbatim including the same IMPROV_CMD_WIFI_SETTINGS command byte, length, and loop. Next edit to either function will silently diverge.
+
+### [P3] codebase-audit-2026-11-29-04 - suppressSerialLog save/restore 3-line block triplicated across CLI cases l/L/P
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#210
+**Acceptance:** A helper (e.g. printWithSuppressedLog) wraps the pattern once; all three cases delegate to it.
+**Notes:** `src/serialCLI.cpp`. Cases 'l' (165-168), 'L' (175-184), 'P' (191-194) each contain identical: `bool saved = suppressSerialLog; suppressSerialLog = true; /* print call */; suppressSerialLog = saved;`. Any future case that needs silent printing must copy again or silently omit the restore.
+
+### [P3] codebase-audit-2026-11-29-05 - reconnectHomeKit / refreshHomeKitMDNS / dumpHomeKitState are triplicated fetch-POST wrappers in logs.js
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#211
+**Acceptance:** A single async helper (e.g. postAction(url, startMsg, doneMsg)) is called by all three; each function body is 2 lines.
+**Notes:** `src/www/logs.js`. Lines 363-421: three 18-line async functions that differ only in endpoint URL and two status-message strings. Same triplication pattern as the already-filed functions.js issue. Any error-handling improvement must be applied to all three manually.
+
+### [P3] codebase-audit-2026-11-29-06 - Save-log-before-restart block duplicated verbatim in provision.cpp and utilities.cpp
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#212
+**Acceptance:** A shared helper (e.g. save_log_before_restart()) is called from both sites; the #ifdef ESP8266 guard lives in exactly one place.
+**Notes:** `src/provision.cpp`. provision.cpp lines 175-183 and utilities.cpp lines 331-340 are byte-for-byte identical: LittleFS.open(REBOOT_LOG_MSG_FILE)+printMessageLog+close+end (ESP8266) vs saveMessageLog() (ESP32). If the file name or log API changes, one site will be missed.
+
+### [P3] codebase-audit-2026-11-29-07 - Magic constant 0x539 for Sec+2.0 device-class ID suffix used raw at two sites in comms.cpp
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#213
+**Acceptance:** A named constant (e.g. SECPLUS2_DEVICE_CLASS_ID = 0x539) replaces both raw literals; grep finds zero remaining bare 0x539.
+**Notes:** `src/comms.cpp`. Lines 715 and 836: `id_code = (random(0x1, 0xFFF) 12) 0x539`. The value 0x539 is the Sec+2.0 protocol device-class suffix; it is not documented at either site. A reader has no way to know whether these two values must stay identical or can diverge independently.
+
+### [P3] codebase-audit-2026-11-29-08 - OTA maxSketchSpace formula uses undocumented raw hex alignment constants 0x1000 / 0xFFFFF000
+**Status:** queued
+**Source:** codebase-audit 2026-11-29 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#214
+**Acceptance:** Named constants (e.g. FLASH_PAGE_SIZE=0x1000, FLASH_PAGE_MASK=0xFFFFF000) replace the two raw hex literals in the OTA alignment expression.
+**Notes:** `src/web.cpp`. Line 3785: `(ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000`. 0x1000 is the 4 KB reserved bootloader/metadata page; 0xFFFFF000 is the complementary alignment mask. Neither is explained. The mask value must equal (0x1000-1); if the page size ever changes, both must change together a constraint invisible to a reader.
