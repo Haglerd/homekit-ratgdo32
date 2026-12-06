@@ -114,3 +114,52 @@ Queue-hygiene pass after the .92 OTA. Code-verified each item's claimed status a
 The fork's bug fixes (R1-R4 in `audit-notes/UPSTREAM_CHERRY_PICK_PLAN.md`) are already shipped in the fork. Their upstream-applicability is tracked in audit-notes/ for awareness only — **fork work proceeds regardless of upstream interest**.
 
 **Hard rule:** No upstream PRs, no upstream issue filings, no cherry-picks to upstream. Issue #170 was filed historically; do not let it set precedent. Future agents reading this queue: if you find yourself drafting a `gh pr create --repo ratgdo/...`, STOP — that's not how this fork operates.
+
+### [P2] codebase-audit-2026-12-06-01 - config.cpp: helperForceCloseHoldMs and helperForceCloseHoldMsSingle are body-identical
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#223
+**Acceptance:** After refactor, a single `helperForceCloseHoldMs` handles both keys and both `forceCloseHoldMs` / `forceCloseHoldMsSingle` config entries still save and trigger `comms_refresh_force_close_hold_ms()` correctly.
+**Notes:** `src/config.cpp`. Both functions execute identical bodies: `userConfig- set(key, value); comms_refresh_force_close_hold_ms(); return true;`. The only difference is the name. Any future change to one (e.g., adding a range clamp, adding a second refresh call) must be duplicated manually. P2 because force-close hold timing is safety-adjacent a missed edit could silently leave one code path stale. Fix: delete `helperForceCloseHoldMsSingle`, register both config keys against the surviving `helperForceCloseHoldMs`.
+
+### [P3] codebase-audit-2026-12-06-02 - homekit.cpp: five enable_service_homekit_ functions duplicate enable/delete+updateDatabase pattern
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#224
+**Acceptance:** A shared `toggle_homekit_service` template/helper handles the allocate-or-delete+updateDatabase logic; each of the five callers passes only the type-specific constructor call and service pointer.
+**Notes:** `src/homekit.cpp`. Functions `enable_service_homekit_room_occupancy`, `_light`, `_motion_sensor`, `_laser`, and `_force_close` (lines 1709 1888) all implement: `if( ptr) new T(); updateDatabase(); else if(ptr) deleteAccessory(); ptr=nullptr; updateDatabase(); `. 180 lines of near-identical structure. No behavioral difference between them in the branching logic. A bug in the enable/disable symmetry (e.g., forgetting `updateDatabase` on one path) would have to be fixed five times.
+
+### [P3] codebase-audit-2026-12-06-03 - web.cpp: ad-hoc 3-step JSON field extractor duplicated in helperCredentials and helperUpdateUnderway
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#225
+**Acceptance:** A `extract_json_string_field(const char* json, const char* key, char* out, size_t out_len)` helper exists; both `helperCredentials` and `helperUpdateUnderway` call it instead of repeating the strstr strchr strchr null-terminate sequence.
+**Notes:** `src/web.cpp`. Both handlers ( lines 2424 2541) repeat the same 4-line extraction idiom: `strstr` for the key, `strchr` for `:`, `strchr` for opening ` `, then scan to closing ` ` and null-terminate. No bounds check is shared. If a field is missing or malformed the two callers handle it inconsistently. Extracting to a helper also makes it straightforward to add a length guard in one place.
+
+### [P3] codebase-audit-2026-12-06-04 - comms.h: function-like macros openHistory(n)/closeHistory(n) shadow extern struct names of the same identifier
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#226
+**Acceptance:** Accessor macros are renamed (e.g., `openHistoryAt(n)`) or converted to inline functions so no identifier collision exists between the struct extern and the macro.
+**Notes:** `src/comms.h`. Lines 113 117: `extern struct DoorHistory openHistory` and `extern struct DoorHistory closeHistory` are declared immediately above `#define openHistory(n) (...)` and `#define closeHistory(n) (...)`. Legal C++ (function-like macros only fire when followed by `(`), but any future code that writes `openHistory.count` after a `#include` of this header could be silently mangled if a macro expansion accidentally introduces `(`. Maintenance hazard amplified by the struct and macro being used in separate translation units.
+
+### [P3] codebase-audit-2026-12-06-05 - functions.js + logs.js: clientUUID IIFE and beforeunload/sendBeacon handler duplicated across files
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#227
+**Acceptance:** A single `initClientUUID(storageKey)` utility in `functions.js` is called from both `functions.js` and `logs.js` with their respective keys; the `beforeunload` handler is registered once in that shared utility.
+**Notes:** `src/www/functions.js`. Both files contain nearly identical IIFEs that read/write a UUID from localStorage (differing only in the key: `'ratgdo-home-uuid'` vs `'ratgdo-logs-uuid'`) and register an identical `beforeunload` `navigator.sendBeacon` handler. This is distinct from the already-filed `uuidv4()` function duplication (W-filed). If the beacon endpoint or SSE teardown logic changes, both files must be updated. The `beforeunload` path is particularly fragile browsers vary on whether beacon fires; a single tested implementation is better than two untested copies.
+
+### [P3] codebase-audit-2026-12-06-06 - homekit.cpp: buf-to-first-integer scanning loop duplicated in setLogLevel and testMoveDoor
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#228
+**Acceptance:** A shared `first_int_in_buf(const char* buf, long default_val)` returns the first integer found by the scan loop; both `setLogLevel` ( line 1556) and `testMoveDoor` ( line 1591) call it.
+**Notes:** `src/homekit.cpp`. Both span-call handlers contain the identical 8-line pattern: `char *p = const_cast char* (buf); while(*p) if(isdigit(*p)) value=strtol(p,&p,10); else p++; `. No difference in logic. If a negative-number case or overflow guard is ever added, both sites must be updated. The `const_cast` is also a code smell that a wrapper can encapsulate and document once.
+
+### [P3] codebase-audit-2026-12-06-07 - homekit.cpp: HomeKit pairing code 25102023 is a bare magic literal used at two callsites
+**Status:** queued
+**Source:** codebase-audit 2026-12-06 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#229
+**Acceptance:** A named constant `HOMEKIT_PAIRING_CODE` (string) and `HOMEKIT_PAIRING_CODE_INT` (uint32_t) are defined once; both `qrCode.get(...)` ( line 1924) and `homeSpan.setPairingCode(...)` ( line 1927) reference the constant.
+**Notes:** `src/homekit.cpp`. The literal `25102023` appears twice within 4 lines once cast to `uint32_t` for the QR code generator and once as a string literal for `setPairingCode`. A user changing the pairing code must update both; a missed update would produce a QR code that pairs with a different code than the one HomeSpan accepts, an invisible but breaking inconsistency. The pairing code is a security-relevant value and merits a single authoritative definition.
