@@ -10,6 +10,14 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.106 (2026-12-11) — Open/Stop during a Sec+1.0 force-close is no longer ignored by the opener
+
+- **Problem.** A force-close sends a button press whose release is only sent when the hold timer expires; every successful force-close cancels that timer when the door reports Closing, so the press stayed held and the opener ignored the next press. Measured on .105 with debug logging: an Open 4.9 s into a force-close transmitted `0x30 0x31 0x31` with good echoes and the door ran fully closed.
+- **Fix.** Force-close itself is unchanged. An Open or Stop command (or an Open that cancels the hold timer) now sends the missing release first and ends the sequence, so a pending second attempt cannot press on top of it. Close/Toggle never release a hold. With no Open/Stop, nothing new is transmitted.
+- **Known limit.** An Open tapped before the door has begun closing still cannot stop the close press that is already out; a second tap reverses the door.
+- **Not run on hardware before release.** Root cause inferred from two debug runs. Builds for all three ESP32 envs; independently reviewed, with a flag transition table in PR #243.
+- **Files**: `src/comms.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.105 (2026-12-11) — Login requires the configured username; late Sec+1.0 echo of our own press ignored
 
 - **Login now requires the configured username.** Digest login accepted any username with the correct password. **Heads-up:** a browser or script that has been sending a different username (or different case) gets 401 until it uses the configured one, shown as `userName` in `/status.json`. Avoid `\\` and `"` in usernames.
