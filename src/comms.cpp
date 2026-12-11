@@ -502,6 +502,7 @@ static inline void sweep_expired_pending()
 static constexpr uint32_t STOP_FOLLOW_UP_WINDOW_MS = 3000;
 static volatile uint32_t stopFollowUp = 0;
 static void stop_follow_up_consume(GarageDoorCurrentState current_state);
+static void force_close_retry_consume(GarageDoorCurrentState current_state);
 #endif // not USE_GDOLIB
 
 /******************************* SECURITY 1.0 *********************************/
@@ -1405,6 +1406,7 @@ void update_door_state(GarageDoorCurrentState current_state)
     // Last, so a follow-up command sees the state just reported above and the
     // door-command debounce has already been released by the state change.
     stop_follow_up_consume(current_state);
+    force_close_retry_consume(current_state);
 #endif
 }
 
@@ -2844,6 +2846,127 @@ static void release_unreleased_fc_press(const char *why)
     ESP_LOGI(TAG, "FORCE CLOSE: released held press (%s)", why);
 }
 
+// ---- Force-close retry (Sec+1.0) -------------------------------------------
+// With the photo-eye blinded (sun), the opener sometimes backs out of a
+// force-close part-way and runs the door open again. Measured 2026-12-11:
+// the firmware sent byte-identical sequences in closes that finished and in
+// closes that reversed. When a close that a force-close started reverses and
+// nobody asked for it, run force-close ONCE more as soon as the door is open.
+//
+//   request (HomeKit / web forceClose / auto-close) -> sequence starts:
+//       budget=1, pending=0, startedAt=now
+//   door enters Closing within the start window    -> closingByFc=1
+//   Closing -> Opening (or -> Open), closingByFc, budget=1
+//                                                  -> pending=1, budget=0
+//   door reports Open, pending=1, not expired      -> fire force-close (budget stays 0)
+//   any user door request (open/close/toggle, HomeKit Open, web door key)
+//                                                  -> cancel: everything 0
+//   door reports Stopped or Closed                 -> everything 0
+//   the retry close reverses too                   -> budget=0, so nothing: door stays open
+//
+// The firmware cannot tell the sun from a real obstacle or a remote/wall
+// button press: all three look the same. The owner chose a single retry for
+// every force-close, including the auto-close timer (2026-12-11).
+// consume() runs on the task that processes GDO status; cancel() and the
+// sequence start run on HomeSpan/web/esp_timer tasks, so each flag is one
+// atomically written word and a lost race costs at most one retry.
+static volatile bool fcRetryBudget = false;
+static volatile bool fcRetryPending = false;
+static volatile bool fcRetryInternal = false; // the retry itself is calling door_command_force_close()
+static volatile uint32_t fcSeqStartedAtMs = 0; // 0 = no recent sequence start
+static volatile uint32_t fcRetryArmedAtMs = 0;
+static volatile uint32_t fcRetryHoldMs = 3500;
+static constexpr uint32_t FC_RETRY_START_MARGIN_MS = 10000; // after both holds, for the door to report Closing
+static constexpr uint32_t FC_RETRY_OPEN_MARGIN_MS = 10000;  // on top of the measured open duration
+
+void force_close_retry_cancel(const char *why)
+{
+    __atomic_store_n(&fcRetryBudget, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&fcSeqStartedAtMs, 0u, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&fcRetryPending, false, __ATOMIC_ACQ_REL))
+        ESP_LOGI(TAG, "FORCE CLOSE: retry cancelled (%s)", why);
+}
+
+// Called by door_command_force_close() once it owns the sequence.
+static void force_close_retry_on_sequence_start(uint32_t hold_ms)
+{
+    if (!__atomic_load_n(&fcRetryInternal, __ATOMIC_ACQUIRE))
+    {
+        // A fresh request replaces whatever was pending and gets one retry.
+        __atomic_store_n(&fcRetryPending, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&fcRetryBudget, true, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&fcRetryHoldMs, hold_ms, __ATOMIC_RELEASE);
+    uint32_t now = (uint32_t)_millis();
+    __atomic_store_n(&fcSeqStartedAtMs, now ? now : 1u, __ATOMIC_RELEASE);
+}
+
+static void force_close_retry_consume(GarageDoorCurrentState current_state)
+{
+    static GarageDoorCurrentState prev = (GarageDoorCurrentState)0xFF;
+    static bool closingByFc = false; // this task only
+    const GarageDoorCurrentState was = prev;
+    prev = current_state;
+    if (doorControlType != 1)
+        return;
+
+    const uint32_t now = (uint32_t)_millis();
+    switch (current_state)
+    {
+    case GarageDoorCurrentState::CURR_CLOSING:
+        if (was != GarageDoorCurrentState::CURR_CLOSING)
+        {
+            // Did a force-close start this close? Only if a sequence began
+            // recently enough for this to be its door movement.
+            const uint32_t started = __atomic_exchange_n(&fcSeqStartedAtMs, 0u, __ATOMIC_ACQ_REL);
+            const uint32_t window = 2u * __atomic_load_n(&fcRetryHoldMs, __ATOMIC_ACQUIRE) + FC_RETRY_START_MARGIN_MS;
+            closingByFc = (started != 0) && ((uint32_t)(now - started) <= window);
+        }
+        return;
+
+    case GarageDoorCurrentState::CURR_OPENING:
+    case GarageDoorCurrentState::CURR_OPEN:
+        if (was == GarageDoorCurrentState::CURR_CLOSING)
+        {
+            const bool byFc = closingByFc;
+            closingByFc = false;
+            if (byFc && __atomic_exchange_n(&fcRetryBudget, false, __ATOMIC_ACQ_REL))
+            {
+                __atomic_store_n(&fcRetryArmedAtMs, now, __ATOMIC_RELEASE);
+                __atomic_store_n(&fcRetryPending, true, __ATOMIC_RELEASE);
+                ESP_LOGI(TAG, "FORCE CLOSE: door reversed without a request; will retry once when it is open");
+            }
+        }
+        if (current_state != GarageDoorCurrentState::CURR_OPEN)
+            return;
+        if (!__atomic_exchange_n(&fcRetryPending, false, __ATOMIC_ACQ_REL))
+            return;
+        {
+            const uint32_t openMs = (garage_door.openDuration > 0) ? (uint32_t)garage_door.openDuration * 1000u : 20000u;
+            const uint32_t waited = (uint32_t)(now - __atomic_load_n(&fcRetryArmedAtMs, __ATOMIC_ACQUIRE));
+            if (waited > openMs + FC_RETRY_OPEN_MARGIN_MS)
+            {
+                ESP_LOGI(TAG, "FORCE CLOSE: retry dropped, door took %lums to report open", (unsigned long)waited);
+                return;
+            }
+            ESP_LOGI(TAG, "FORCE CLOSE: retrying once after unrequested reversal (door open after %lums)", (unsigned long)waited);
+            __atomic_store_n(&fcRetryInternal, true, __ATOMIC_RELEASE);
+            door_command_force_close(__atomic_load_n(&fcRetryHoldMs, __ATOMIC_ACQUIRE));
+            __atomic_store_n(&fcRetryInternal, false, __ATOMIC_RELEASE);
+        }
+        return;
+
+    default: // Stopped, Closed, unknown: the close ended some other way
+        closingByFc = false;
+        if (was == current_state)
+            return;
+        __atomic_store_n(&fcRetryBudget, false, __ATOMIC_RELEASE);
+        if (__atomic_exchange_n(&fcRetryPending, false, __ATOMIC_ACQ_REL))
+            ESP_LOGI(TAG, "FORCE CLOSE: retry dropped, door is %s", DOOR_STATE(current_state));
+        return;
+    }
+}
+
 bool door_command(DoorAction action)
 {
     if (doorControlType != 3)
@@ -3471,6 +3594,7 @@ void door_command_force_close(uint32_t hold_ms)
     if (hold_ms > 15000) hold_ms = 15000;
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
+    force_close_retry_on_sequence_start(hold_ms);
     // forceCloseInProgress = true is implicit — TAS above already set it.
     // detach forceCloseGapTimer: defensive kill before starting a fresh
     // 2-attempt sequence — ensures no stale gap-timer from a prior aborted
@@ -3765,6 +3889,7 @@ void auto_close_drain_pending_reschedule() {}
 void door_command_force_close(uint32_t /*hold_ms*/) {}
 void force_close_drain_pending_arm()     {}
 void force_close_drain_pending_clear()   {}
+void force_close_retry_cancel(const char * /*why*/) {}
 // HK-FC: same-shape stub for the gdolib path. cache lives only in the
 // non-gdolib branch alongside door_command_force_close itself.
 void comms_refresh_force_close_hold_ms() {}
@@ -3906,6 +4031,7 @@ void door_command_open()
 
 GarageDoorCurrentState open_door()
 {
+    force_close_retry_cancel("open request");
     if (TTCtimer.active())
     {
         // We are in a time-to-close delay timeout.
@@ -4108,6 +4234,7 @@ void delayFnCall(uint32_t ms, void (*callback)(), bool preempt_force_close)
 
 GarageDoorCurrentState close_door(bool bypass_ttc)
 {
+    force_close_retry_cancel("close request");
     // Snapshot once (see open_door). Note: the force-close path never comes
     // through here on Sec+1.0 (door_command_force_close -> send_force_close_press),
     // so this guard cannot swallow a force-close attempt or retry.
@@ -4274,6 +4401,7 @@ static void stop_follow_up_consume(GarageDoorCurrentState current_state)
 #if defined(ESP8266) || !defined(USE_GDOLIB)
 GarageDoorCurrentState toggle_door(bool bypass_ttc)
 {
+    force_close_retry_cancel("toggle request");
     ESP_LOGI(TAG, "Toggling door via hardwired control");
     if (doorControlType == 3)
     {
