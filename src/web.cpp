@@ -1252,6 +1252,14 @@ String *ratgdoAuthenticate(HTTPAuthMethod mode, String enteredUsernameOrReq, Str
     // ESP_LOGI(TAG, "User: %s", enteredUsernameOrReq);       // Username
     // ESP_LOGI(TAG, "Param 0: %s", extraParams[0].c_str());  // Realm
     // ESP_LOGI(TAG, "Param 1: %s", extraParams[1].c_str());  // URI
+    // Only Digest is ever requested (requestAuthentication(DIGEST_AUTH)). The
+    // core passes any other non-empty Authorization header here as OTHER_AUTH
+    // and treats a non-null return as success without checking a password, so
+    // returning the password unconditionally let "Authorization: x" through
+    // every AUTHENTICATE() gate (CVE-2026-137179 class; core <= 3.3.11).
+    // Basic is refused too: it would send the password in clear text.
+    if (mode != DIGEST_AUTH)
+        return nullptr;
     String *pw = new String(read_door_str(nvram_ratgdo_pw, "password").c_str());
     return pw;
 }
