@@ -1408,6 +1408,12 @@ void update_door_state(GarageDoorCurrentState current_state)
 #endif
 }
 
+// Echo of our own button byte that missed the read in transmitSec1().
+// loopTask only (transmitSec1 and comms_loop_sec1 both run there).
+static byte sec1LateEchoByte = 0;
+static uint32_t sec1LateEchoAtMs = 0;
+static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 100;
+
 void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
 {
     switch (key)
@@ -1986,6 +1992,18 @@ readIn:
         case secplus1Codes::LockButtonPress:
         case secplus1Codes::LockButtonRelease:
         {
+            if (sec1LateEchoByte != 0)
+            {
+                const bool ours = (sec1LateEchoByte == ser_byte) &&
+                                  ((uint32_t)((uint32_t)_millis() - sec1LateEchoAtMs) < SEC1_LATE_ECHO_WINDOW_MS);
+                sec1LateEchoByte = 0; // one byte only, whether or not it matched
+                if (ours)
+                {
+                    ESP_LOGI(TAG, "SEC1 RX late echo of our own 0x%02X ignored", ser_byte);
+                    reading_msg = false;
+                    break;
+                }
+            }
             sec1_process_message(ser_byte);
             reading_msg = false; // reset start of message
             break;
@@ -2680,6 +2698,11 @@ bool transmitSec1(byte toSend)
         {
             // LOST THE BYTE COMPLETELY
             ESP_LOGD(TAG, "SEC1 TX LOST ECHO OF: 0x%02X", toSend);
+            // It may still arrive after the read timed out; comms_loop_sec1()
+            // would then parse it as a wall-panel press (push count, door-key
+            // motion). Remember it so the parser can drop it.
+            sec1LateEchoByte = toSend;
+            sec1LateEchoAtMs = (uint32_t)_millis();
             // success = false;
         }
         else
