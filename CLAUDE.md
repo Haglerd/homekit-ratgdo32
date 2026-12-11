@@ -34,7 +34,7 @@ The device's "Update from GitHub" button (`src/www/functions.js` ~1071-1268) doe
 
 ## Build tools — pio.exe location
 
-PlatformIO Core (6.1.19) runs as a module under **Python 3.13** (`C:\Python313\python.exe -m platformio`). Python 3.10 was removed from this machine (found 2026-12-11), so the old `...\Roaming\Python\Python310\Scripts\pio.exe` launcher still exists but exits 1 with no output — don't use it.
+PlatformIO Core (6.2.0; platform 55.03.313 and later refuse to install on 6.1.x) runs as a module under **Python 3.13** (`C:\Python313\python.exe -m platformio`). Python 3.10 was removed from this machine (found 2026-12-11), so the old `...\Roaming\Python\Python310\Scripts\pio.exe` launcher still exists but exits 1 with no output — don't use it.
 
 Reinstall/upgrade if missing: `/c/Python313/python.exe -m pip install -U platformio`.
 
@@ -54,7 +54,7 @@ C:\Python313\python.exe -m platformio run -e %1
 Invoke it from Bash with path-conversion disabled (git-bash mangles `/c` → `C:\`):
 `MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' /c/Windows/System32/cmd.exe /c "C:\\...\\build.bat ratgdo_esp32dev"`. **Never** `pwsh.exe`/`powershell.exe` (deny list). Native git (`C:\Program Files\Git\cmd`) must be on PATH or pio errors `Git not found`. First build ~13 min (toolchain download); incremental ~40 s.
 
-Local builds embed web assets **unminified** unless `npm ci` has been run (`WARNING: terser not available`), so local Flash % reads ~1% higher than the CI release bins. The platform is pinned in `platformio.ini` (`55.03.311`, Arduino core 3.3.11) as of .100; the `MJS_dev32*` envs `extends` `ratgdo_esp32dev`, so the pin covers all three.
+Local builds embed web assets **unminified** unless `npm ci` has been run (`WARNING: terser not available`), so local Flash % reads ~1% higher than the CI release bins. The platform is pinned in `platformio.ini` (`55.03.313`, Arduino core 3.3.13) as of .111; core 4.0 (`61.04.00`) does not build because HomeSpan 2.1.8 needs mbedtls/hkdf.h and sha512.h, which IDF 6 removed; the `MJS_dev32*` envs `extends` `ratgdo_esp32dev`, so the pin covers all three.
 
 **`secplus` is a git submodule** (`lib/secplus`, from `argilo/secplus`). A fresh clone leaves it empty → `fatal error: secplus.h: No such file or directory`. Run `git submodule update --init --recursive` before the first build.
 
