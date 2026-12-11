@@ -10,6 +10,15 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.109 (2026-12-11) — an Open that sends the door down is turned round
+
+- **What was wrong.** On .108, tested on the door: after a stop, an Open sent the stopped door down and it closed; and a Close followed at once by an Open cancelled the hold but the opener had already accepted the press, so the door closed. A Sec+1.0 opener only knows that its button was pressed.
+- **Fix.** When an Open request is followed within six seconds by the door reporting Closing, one press is sent, which reverses a closing door. One shot per Open; any close or toggle request clears it, so it never acts against a close that was asked for. Sec+1.0 only.
+- **Known limit.** A wall-button or remote close within six seconds of such an Open is reversed once.
+- **On-door results for .108** (before this change): force-close closed 3 of 3; Close on an opening door stopped it and the next Close closed it; Open on a closing door reversed it.
+- **Not run on hardware before release.** The reversal press on the first Closing report. Builds for all three ESP32 envs; independently reviewed, transitions in PR.
+- **Files**: `src/comms.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.108 (2026-12-11) — taps during a force-close do what was asked; light button released when a hold is cancelled
 
 - **Root cause of ignored presses.** A force-close hold flashes the light with light-button presses and only released them when the hold ran to its end. When the door started moving, or an Open cancelled the hold, the light button stayed pressed and the Sec+1.0 opener ignored the door button. Measured on the door: an Open during a force-close was ignored 10 of 10 times; with the light released first it reversed 3 of 3 times, and a force-close left alone with the light released mid-close still closed 3 of 3 times. The release is now sent wherever a hold is cancelled.
