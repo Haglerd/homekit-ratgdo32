@@ -503,6 +503,7 @@ static constexpr uint32_t STOP_FOLLOW_UP_WINDOW_MS = 3000;
 static volatile uint32_t stopFollowUp = 0;
 static void stop_follow_up_consume(GarageDoorCurrentState current_state);
 static void force_close_retry_consume(GarageDoorCurrentState current_state);
+static void open_intent_consume(GarageDoorCurrentState current_state);
 #endif // not USE_GDOLIB
 
 /******************************* SECURITY 1.0 *********************************/
@@ -1417,6 +1418,7 @@ void update_door_state(GarageDoorCurrentState current_state)
     // door-command debounce has already been released by the state change.
     stop_follow_up_consume(current_state);
     force_close_retry_consume(current_state);
+    open_intent_consume(current_state);
 #endif
 }
 
@@ -2966,6 +2968,51 @@ static volatile uint32_t fcRetryHoldMs = 3500;
 // Written at sequence start (owner of the in-progress flag), read by the
 // release callback on the esp_timer task.
 static volatile bool fcStopOnly = false;
+
+// Open intent (Sec+1.0). An Open request cannot always produce an opening
+// door: a force-close press the opener has already accepted still starts the
+// close after the Open cancelled the hold, and a press on a door stopped
+// part-way can send it down instead of up (both seen on the door with .108,
+// 2026-12-11 14:15:37 and 14:16:12). A press on a closing door reverses it,
+// so when an Open is followed within a few seconds by Closing, one press is
+// sent to turn the door round. One shot; any close or toggle request clears
+// it, so it never fights a close that was asked for.
+// Holds the request time from now_ms_nz() (0 = none).
+static volatile uint32_t openIntentAtMs = 0;
+static constexpr uint32_t OPEN_INTENT_WINDOW_MS = 6000;
+
+static void open_intent_set()
+{
+    if (doorControlType == 1)
+        __atomic_store_n(&openIntentAtMs, now_ms_nz(), __ATOMIC_RELEASE);
+}
+
+static void open_intent_clear()
+{
+    __atomic_store_n(&openIntentAtMs, 0u, __ATOMIC_RELEASE);
+}
+
+// Called from update_door_state (loopTask) with the state just reported.
+static void open_intent_consume(GarageDoorCurrentState current_state)
+{
+    const uint32_t at = __atomic_load_n(&openIntentAtMs, __ATOMIC_ACQUIRE);
+    if (at == 0)
+        return;
+    if ((uint32_t)(now_ms_nz() - at) >= OPEN_INTENT_WINDOW_MS ||
+        current_state == GarageDoorCurrentState::CURR_OPENING)
+    {
+        // Too late to be a consequence of that request, or the door is opening.
+        open_intent_clear();
+        return;
+    }
+    if (current_state != GarageDoorCurrentState::CURR_CLOSING)
+        return;
+    if (__atomic_exchange_n(&openIntentAtMs, 0u, __ATOMIC_ACQ_REL) == 0)
+        return; // cleared by a close request in the meantime
+    ESP_LOGI(TAG, "Door started closing right after an open request; reversing it");
+    if (!door_command(DoorAction::Stop))
+        ESP_LOGW(TAG, "Reverse press was not sent");
+}
 static constexpr uint32_t FC_RETRY_START_MARGIN_MS = 10000; // after both holds, for the door to report Closing
 static constexpr uint32_t FC_RETRY_OPEN_MARGIN_MS = 10000;  // on top of the measured open duration
 static constexpr uint32_t FC_RETRY_MIN_WAIT_MS = 3200;      // > FORCE_CLOSE_REENTRY_COOLDOWN_MS (3000)
@@ -3581,6 +3628,8 @@ void door_command_force_close(uint32_t hold_ms)
     // before any of the gates below, so the follow-up can never fire into or
     // after this sequence. No-op (word is 0) unless reverse-on-stop is enabled.
     __atomic_store_n(&stopFollowUp, 0u, __ATOMIC_RELEASE);
+    // Likewise a close request ends any open intent (see open_intent_consume).
+    open_intent_clear();
 
     if (doorControlType != 1)
     {
@@ -4196,6 +4245,7 @@ GarageDoorCurrentState open_door()
     {
         ESP_LOGI(TAG, "FORCE CLOSE: cancelled by open request (between presses)");
         request_force_close_clear("open request between force-close presses");
+        open_intent_set(); // the press already sent may still start the close
     }
 #endif
     if (TTCtimer.active())
@@ -4206,6 +4256,8 @@ GarageDoorCurrentState open_door()
 #ifndef USE_GDOLIB
         // Was the timer a force-close hold (not an ordinary time-to-close delay)?
         const bool wasForceCloseHold = force_close_in_progress();
+        if (wasForceCloseHold)
+            open_intent_set(); // the held press may already have been accepted
 #endif
         // detach TTCtimer: open_door cancels TTC delay (or force-close press
         // hold). v40/W15: paired with request_force_close_clear() below.
@@ -4278,6 +4330,11 @@ GarageDoorCurrentState open_door()
 #endif
         return GarageDoorCurrentState::CURR_STOPPED;
     }
+#ifndef USE_GDOLIB
+    // A press on a door stopped part-way may send it down instead of up.
+    if (cur == GarageDoorCurrentState::CURR_STOPPED)
+        open_intent_set();
+#endif
     ESP_LOGI(TAG, "Opening door");
     if (!door_command_open_impl())
         return garage_door.current_state; // dropped (debounce) or queue full
@@ -4419,6 +4476,9 @@ void delayFnCall(uint32_t ms, void (*callback)(), bool preempt_force_close)
 GarageDoorCurrentState close_door(bool bypass_ttc)
 {
     force_close_retry_cancel("close request");
+#ifndef USE_GDOLIB
+    open_intent_clear();
+#endif
     // Snapshot once (see open_door). Note: the force-close path never comes
     // through here on Sec+1.0 (door_command_force_close -> send_force_close_press),
     // so this guard cannot swallow a force-close attempt or retry.
@@ -4592,6 +4652,9 @@ static void stop_follow_up_consume(GarageDoorCurrentState current_state)
 GarageDoorCurrentState toggle_door(bool bypass_ttc)
 {
     force_close_retry_cancel("toggle request");
+#ifndef USE_GDOLIB
+    open_intent_clear();
+#endif
     ESP_LOGI(TAG, "Toggling door via hardwired control");
     if (doorControlType == 3)
     {
