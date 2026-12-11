@@ -1720,12 +1720,22 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
                     }
                 }
             }
+            else if (beamHeld)
+            {
+                // Still interrupted. The change handler above clears the flag
+                // whenever bit 0 drops (0x05 -> 0x04); put it back.
+                if (!garage_door.obstructed)
+                {
+                    notify_homekit_obstruction(true);
+                    digitalWrite(STATUS_OBST_PIN, false);
+                }
+            }
             else if (!stationary)
             {
                 // Bit 2 is normal while the door moves; do not time across travel.
                 beamSinceMs = 0;
             }
-            else if (!beamHeld)
+            else
             {
                 const uint32_t nowMs = (uint32_t)_millis();
                 if (beamSinceMs == 0)
@@ -2925,6 +2935,11 @@ static void release_unreleased_fc_press(const char *why)
 //   door reports Stopped or Closed                 -> everything 0
 //   the retry close reverses too                   -> budget=0, so nothing: door stays open
 //
+// The retry does not send a release for the press the first close left held.
+// Today three force-closes that followed an untouched reversal started on
+// their first press with that press still unreleased, and if the opener does
+// ignore press 1 the normal release/gap/press 2 of the sequence recovers.
+//
 // The firmware cannot tell the sun from a real obstacle or a remote/wall
 // button press: all three look the same. The owner chose a single retry for
 // every force-close, including the auto-close timer (2026-12-11).
@@ -2939,6 +2954,7 @@ static volatile uint32_t fcRetryArmedAtMs = 0;
 static volatile uint32_t fcRetryHoldMs = 3500;
 static constexpr uint32_t FC_RETRY_START_MARGIN_MS = 10000; // after both holds, for the door to report Closing
 static constexpr uint32_t FC_RETRY_OPEN_MARGIN_MS = 10000;  // on top of the measured open duration
+static constexpr uint32_t FC_RETRY_MIN_WAIT_MS = 3200;      // > FORCE_CLOSE_REENTRY_COOLDOWN_MS (3000)
 
 void force_close_retry_cancel(const char *why)
 {
@@ -3000,11 +3016,21 @@ static void force_close_retry_consume(GarageDoorCurrentState current_state)
         }
         if (current_state != GarageDoorCurrentState::CURR_OPEN)
             return;
-        if (!__atomic_exchange_n(&fcRetryPending, false, __ATOMIC_ACQ_REL))
+        if (!__atomic_load_n(&fcRetryPending, __ATOMIC_ACQUIRE))
             return;
         {
             const uint32_t openMs = (garage_door.openDuration > 0) ? (uint32_t)garage_door.openDuration * 1000u : 20000u;
             const uint32_t waited = (uint32_t)(now - __atomic_load_n(&fcRetryArmedAtMs, __ATOMIC_ACQUIRE));
+            if (waited < FC_RETRY_MIN_WAIT_MS)
+            {
+                // door_command_force_close() refuses for 3 s after the last
+                // sequence was cleared (at Closing). Leave the retry pending and
+                // look again on the next status poll instead of losing it.
+                return;
+            }
+            // Take it now; a cancel that got in first wins.
+            if (!__atomic_exchange_n(&fcRetryPending, false, __ATOMIC_ACQ_REL))
+                return;
             if (waited > openMs + FC_RETRY_OPEN_MARGIN_MS)
             {
                 ESP_LOGI(TAG, "FORCE CLOSE: retry dropped, door took %lums to report open", (unsigned long)waited);
