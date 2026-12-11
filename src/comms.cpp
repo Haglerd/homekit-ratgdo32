@@ -4185,6 +4185,10 @@ GarageDoorCurrentState open_door()
         // We are in a time-to-close delay timeout.
         // Effect of open is to cancel the timeout (leaving door open)
         ESP_LOGI(TAG, "Door assumed to be open, canceling TTC delay timer");
+#ifndef USE_GDOLIB
+        // Was the timer a force-close hold (not an ordinary time-to-close delay)?
+        const bool wasForceCloseHold = force_close_in_progress();
+#endif
         // detach TTCtimer: open_door cancels TTC delay (or force-close press
         // hold). v40/W15: paired with request_force_close_clear() below.
         TTCtimer.detach();
@@ -4206,7 +4210,17 @@ GarageDoorCurrentState open_door()
         set_light(TTCwasLightOn);
         // This will force us to send current state to browser, so it reports correct state.
         last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
+#ifndef USE_GDOLIB
+        // A force-close press on an opening door leaves it Stopped with the
+        // hold still running for a few seconds. An Open tapped then used to
+        // cancel the hold and do nothing else, reporting Open for a door that
+        // was stopped half-way. Carry on below and open it.
+        if (!(wasForceCloseHold && garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED))
+            return GarageDoorCurrentState::CURR_OPEN;
+        ESP_LOGI(TAG, "Door is stopped part-way; opening it");
+#else
         return GarageDoorCurrentState::CURR_OPEN;
+#endif
     }
 
     // safety. Snapshot once: loopTask (status parser) and esp_timer (watchdog
