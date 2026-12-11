@@ -30,6 +30,15 @@ static const char *TAG = "ratgdo-serialCLI";
 uint32_t scanWifi(bool uniqueSSID);
 bool areYouSure(const char *txt);
 
+// Suppress logging to serial port for the lifetime of this object (so log
+// output is not interleaved with what we are printing), then restore it.
+struct SuppressSerialLogGuard
+{
+    bool saved;
+    SuppressSerialLogGuard() : saved(suppressSerialLog) { suppressSerialLog = true; }
+    ~SuppressSerialLogGuard() { suppressSerialLog = saved; }
+};
+
 // Serial Command Line Interface
 void serialCLI(char cmd)
 {
@@ -162,18 +171,15 @@ void serialCLI(char cmd)
     case 'l':
     {
         // Print current log
-        bool saved = suppressSerialLog;
-        suppressSerialLog = true;
+        SuppressSerialLogGuard quiet;
         ratgdoLogger->printMessageLog(Serial);
-        suppressSerialLog = saved;
         break;
     }
 
     case 'L':
     {
         // Print log at last reboot
-        bool saved = suppressSerialLog;
-        suppressSerialLog = true;
+        SuppressSerialLogGuard quiet;
 #ifdef ESP8266
         File file = LittleFS.open(REBOOT_LOG_MSG_FILE, "r");
         ratgdoLogger->printSavedLog(file, Serial);
@@ -181,17 +187,14 @@ void serialCLI(char cmd)
 #else
         ratgdoLogger->printSavedLog(Serial);
 #endif
-        suppressSerialLog = saved;
         break;
     }
 
     case 'P':
     {
         // Print last crash log
-        bool saved = suppressSerialLog;
-        suppressSerialLog = true;
+        SuppressSerialLogGuard quiet;
         ratgdoLogger->printCrashLog(Serial);
-        suppressSerialLog = saved;
         break;
     }
 
