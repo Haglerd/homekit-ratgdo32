@@ -3945,8 +3945,12 @@ void handle_firmware_upload()
             homekit_setup_done = false;
             arduino_homekit_close();
 #else
-            // Shutdown HomeSpan server
+            // Shutdown HomeSpan server. Hold sseMutex across the delete: that
+            // task can be inside a log broadcast holding it, and a task deleted
+            // while holding the mutex would leave loopTask blocked forever.
+            sseLock();
             vTaskDelete(homeSpan.getAutoPollTask());
+            sseUnlock();
 #endif
         }
 
