@@ -1330,49 +1330,56 @@ static const char *deferredReasonString(HomekitDeferredReason r)
     }
 }
 
-void homekit_request_reconnect(HomekitDeferredReason reason)
+// Shared request/drain bodies for the { reason, flag } pairs above.
+// Request: write the reason FIRST, then release-store the flag.
+static inline void deferred_request(volatile HomekitDeferredReason *reasonVar, volatile bool *flag,
+                                    HomekitDeferredReason reason)
 {
-    reconnectHKReason = reason;
-    __atomic_store_n(&reconnectHKRequested, true, __ATOMIC_RELEASE);
-}
-
-void homekit_request_refresh_mdns(HomekitDeferredReason reason)
-{
-    refreshMdnsReason = reason;
-    __atomic_store_n(&refreshMdnsRequested, true, __ATOMIC_RELEASE);
-}
-
-void homekit_request_dump_state(HomekitDeferredReason reason)
-{
-    dumpStateReason = reason;
-    __atomic_store_n(&dumpStateRequested, true, __ATOMIC_RELEASE);
+    *reasonVar = reason;
+    __atomic_store_n(flag, true, __ATOMIC_RELEASE);
 }
 
 // Drains run on loopTask via service_timer_loop. Acquire-load of the
 // flag pairs with the request-side release-store so the reason read
-// is never stale relative to the flag.
+// is never stale relative to the flag. The flag is cleared before the
+// action runs.
+static inline void deferred_drain(volatile HomekitDeferredReason *reasonVar, volatile bool *flag,
+                                  void (*action)(const char *reason))
+{
+    if (!__atomic_load_n(flag, __ATOMIC_ACQUIRE)) return;
+    HomekitDeferredReason r = *reasonVar;
+    __atomic_store_n(flag, false, __ATOMIC_RELEASE);
+    action(deferredReasonString(r));
+}
+
+void homekit_request_reconnect(HomekitDeferredReason reason)
+{
+    deferred_request(&reconnectHKReason, &reconnectHKRequested, reason);
+}
+
+void homekit_request_refresh_mdns(HomekitDeferredReason reason)
+{
+    deferred_request(&refreshMdnsReason, &refreshMdnsRequested, reason);
+}
+
+void homekit_request_dump_state(HomekitDeferredReason reason)
+{
+    deferred_request(&dumpStateReason, &dumpStateRequested, reason);
+}
+
 void homekit_drain_pending_reconnect()
 {
-    if (!__atomic_load_n(&reconnectHKRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = reconnectHKReason;
-    __atomic_store_n(&reconnectHKRequested, false, __ATOMIC_RELEASE);
-    homekit_force_reconnect(deferredReasonString(r));
+    deferred_drain(&reconnectHKReason, &reconnectHKRequested, homekit_force_reconnect);
 }
 
 void homekit_drain_pending_mdns_refresh()
 {
-    if (!__atomic_load_n(&refreshMdnsRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = refreshMdnsReason;
-    __atomic_store_n(&refreshMdnsRequested, false, __ATOMIC_RELEASE);
-    homekit_refresh_mdns(deferredReasonString(r));
+    deferred_drain(&refreshMdnsReason, &refreshMdnsRequested, homekit_refresh_mdns);
 }
 
 void homekit_drain_pending_state_dump()
 {
-    if (!__atomic_load_n(&dumpStateRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = dumpStateReason;
-    __atomic_store_n(&dumpStateRequested, false, __ATOMIC_RELEASE);
-    homekit_dump_state(deferredReasonString(r));
+    deferred_drain(&dumpStateReason, &dumpStateRequested, homekit_dump_state);
 }
 
 // User-triggered "Reconnect HomeKit" recovery — invoked from the
