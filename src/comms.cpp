@@ -3075,6 +3075,16 @@ bool force_close_in_progress()
 
 bool door_command(DoorAction action)
 {
+    // Sec+1.0: for the first ~15 s after boot we listen for a real digital
+    // wall panel, and any reply from the opener is taken as proof that one
+    // exists. A command sent in that window makes the opener reply, so the
+    // unit decided a panel was present, never started emulating one, and
+    // stayed deaf until rebooted (twice on 2026-12-11). Refuse until then.
+    if (doorControlType == 1 && !wallPanelDetected && !garage_door.wallPanelEmulated)
+    {
+        ESP_LOGW(TAG, "Door command ignored: still starting up (looking for a wall panel)");
+        return false;
+    }
     if (doorControlType != 3)
     {
         // upstream d99b8df (issue 177), adapted: debounce door commands.
@@ -4153,6 +4163,14 @@ static bool door_command_open_impl()
                                 // failed — abort the longer completion watchdog too.
                                 checkDoorCompleted.detach();
                                 ESP_LOGE(TAG, "Door is supposed to be opening but is not.  Current state: %s", DOOR_STATE(garage_door.current_state));
+                                // A door stopped part-way that ignored the press is still
+                                // stopped part-way. Reporting Closed here showed a half-open
+                                // door as shut (2026-12-11 13:54:25).
+                                if (garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED)
+                                {
+                                    notify_homekit_current_door_state_change(GarageDoorCurrentState::CURR_STOPPED);
+                                    return;
+                                }
                                 notify_homekit_current_door_state_change(GarageDoorCurrentState::CURR_CLOSED);
                                 notify_homekit_target_door_state_change(GarageDoorTargetState::TGT_CLOSED); });
 #endif
@@ -4448,6 +4466,12 @@ GarageDoorCurrentState close_door(bool bypass_ttc)
         // timer being killed was a force-close press 1 hold, the release
         // callback is gone — request_force_close_clear unwinds the state.
         request_force_close_clear("close_door bypass_ttc during force-close window");
+#ifndef USE_GDOLIB
+        // Same as open_door: the cancelled timer never sends its releases.
+        release_unreleased_fc_press("wired close cancelled the hold");
+        if (doorControlType == 1)
+            sec1_light_release(2);
+#endif
         set_light(TTCwasLightOn);
     }
 
@@ -4585,6 +4609,12 @@ GarageDoorCurrentState toggle_door(bool bypass_ttc)
         // toggle_door (hardwired control) cancelling TTCtimer can clobber
         // a force-close press hold; request_force_close_clear unwinds.
         request_force_close_clear("toggle_door during force-close window");
+#ifndef USE_GDOLIB
+        // Same as open_door: the cancelled timer never sends its releases.
+        release_unreleased_fc_press("wired toggle cancelled the hold");
+        if (doorControlType == 1)
+            sec1_light_release(2);
+#endif
         set_light(TTCwasLightOn);
     }
 
@@ -4850,6 +4880,13 @@ void sec1_light_release(uint8_t howManyReleases, uint32_t delay)
 
 bool set_light(bool value, bool verify)
 {
+    // Same start-up window as door_command(): a light press makes the opener
+    // reply, which would be mistaken for a wall panel.
+    if (doorControlType == 1 && !wallPanelDetected && !garage_door.wallPanelEmulated)
+    {
+        ESP_LOGW(TAG, "Light command ignored: still starting up (looking for a wall panel)");
+        return false;
+    }
     // return value: true = light state changed, else state unchanged
     if (verify && (garage_door.light == value))
     {

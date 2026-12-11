@@ -2305,7 +2305,9 @@ boolean DEV_GarageDoor::update()
             state = close_door();
         }
     }
-    obstruction->setVal(false);
+    // Was setVal(false): every door command wiped the obstruction flag from
+    // the Home app even while the sensor was still blocked.
+    obstruction->setVal(garage_door.obstructed);
     current->setVal(state);
 
     // NOTE: lock is handled at the top of update() (before the redundancy
