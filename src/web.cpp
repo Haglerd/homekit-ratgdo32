@@ -3883,7 +3883,15 @@ void handle_firmware_upload()
     // them through the Update object
     static size_t uploadProgress;
     static uint32_t nextPrintPercent;
-    HTTPUpload &upload = server.upload();
+    // A POST to /update that is not a multipart form reaches this callback
+    // through the server's "raw" path with no upload object, and reading it
+    // crashed the device (LoadProhibited, 2026-12-11 13:52:56: the first,
+    // body-less round of a digest-auth upload). Nothing to do for those.
+    // volatile so the null test on the reference's address is not optimised away.
+    HTTPUpload *volatile uploadPtr = &server.upload();
+    if (uploadPtr == nullptr)
+        return;
+    HTTPUpload &upload = *uploadPtr;
     static bool verify = false;
     static size_t size = 0;
 
