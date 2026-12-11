@@ -1031,6 +1031,13 @@ std::string nvRamClass::read(const std::string &constKey, const char *dflt)
     if (err == ESP_OK)
     {
         char *buf = static_cast<char *>(malloc(len));
+        if (!buf)
+        {
+            // Low heap: keep the caller's default rather than build a string
+            // from NULL. Reuses the existing format string to save flash.
+            ESP_LOGE(TAG, "NVRAM get error for: %s (%s)", key.c_str(), esp_err_to_name(ESP_ERR_NO_MEM));
+            return value;
+        }
         if (nvs_get_str(nvHandle, key.c_str(), buf, &len) == ESP_OK)
         {
             value = buf;
