@@ -1247,6 +1247,16 @@ void update_door_state(GarageDoorCurrentState current_state)
             // unwind is covered by W14 unconditional clear_force_close_state()
             // call at the next statement (line ~1103).
             TTCtimer.detach();
+#ifndef USE_GDOLIB
+            // The delay flashes the light with light-button presses and only
+            // sends their release when it runs to its end. Cancelled here, the
+            // light button was left pressed, and the opener then ignores the
+            // door button: an Open during a force-close did nothing, 0 of 10
+            // times. Measured on the door 2026-12-11: with a light release
+            // sent first, the same Open reversed the door 3 of 3 times.
+            if (doorControlType == 1)
+                sec1_light_release(2);
+#endif
             // This will force us to send current state to browser, so it reports correct state.
             last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
         }
@@ -2952,6 +2962,10 @@ static volatile bool fcRetryInternal = false; // the retry itself is calling doo
 static volatile uint32_t fcSeqStartedAtMs = 0; // 0 = no recent sequence start
 static volatile uint32_t fcRetryArmedAtMs = 0;
 static volatile uint32_t fcRetryHoldMs = 3500;
+// The sequence in flight is a single press meant to stop an opening door.
+// Written at sequence start (owner of the in-progress flag), read by the
+// release callback on the esp_timer task.
+static volatile bool fcStopOnly = false;
 static constexpr uint32_t FC_RETRY_START_MARGIN_MS = 10000; // after both holds, for the door to report Closing
 static constexpr uint32_t FC_RETRY_OPEN_MARGIN_MS = 10000;  // on top of the measured open duration
 static constexpr uint32_t FC_RETRY_MIN_WAIT_MS = 3200;      // > FORCE_CLOSE_REENTRY_COOLDOWN_MS (3000)
@@ -3054,8 +3068,23 @@ static void force_close_retry_consume(GarageDoorCurrentState current_state)
     }
 }
 
+bool force_close_in_progress()
+{
+    return __atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE);
+}
+
 bool door_command(DoorAction action)
 {
+    // Sec+1.0: for the first ~15 s after boot we listen for a real digital
+    // wall panel, and any reply from the opener is taken as proof that one
+    // exists. A command sent in that window makes the opener reply, so the
+    // unit decided a panel was present, never started emulating one, and
+    // stayed deaf until rebooted (twice on 2026-12-11). Refuse until then.
+    if (doorControlType == 1 && !wallPanelDetected && !garage_door.wallPanelEmulated)
+    {
+        ESP_LOGW(TAG, "Door command ignored: still starting up (looking for a wall panel)");
+        return false;
+    }
     if (doorControlType != 3)
     {
         // upstream d99b8df (issue 177), adapted: debounce door commands.
@@ -3412,6 +3441,15 @@ static void send_force_close_release_then_maybe_retry()
         return;
     }
 
+    // Stop-only (close request on an opening door): press 1 has stopped the
+    // door; do not go on to press 2, which would close it.
+    if (__atomic_load_n(&fcStopOnly, __ATOMIC_ACQUIRE))
+    {
+        ESP_LOGI(TAG, "FORCE CLOSE: stop-only press released; door left as it is");
+        request_force_close_clear("stop-only press complete");
+        return;
+    }
+
     // HK-FC press-mechanic gate. Single-hold mode terminates after the
     // first press's release — the GDO has already seen one continuous
     // button-down for forceCloseHoldMsCached, which on Sec+1.0 is the
@@ -3572,6 +3610,7 @@ void door_command_force_close(uint32_t hold_ms)
     // HK-FC companion tile close, /setgdo forceClose=ms POST endpoint,
     // and the auto-close TTC fire path. close_door() has equivalent
     // gating in its own legacy implementation.
+    bool stopOnly = false;
     {
         const GarageDoorCurrentState s = garage_door.current_state;
         if (s == GarageDoorCurrentState::CURR_CLOSED ||
@@ -3582,6 +3621,15 @@ void door_command_force_close(uint32_t hold_ms)
                      DOOR_STATE(s));
             return;
         }
+        // A close request on a door that is still opening only stops it.
+        // Before this the sequence ran in full: press 1 stopped the door and
+        // press 2 closed it five seconds later, so a tap meant as "stop"
+        // (the Home tile can only send Open or Closed) closed the door
+        // (2026-12-11 13:02:01 and 13:09:42). The same held press 1 is still
+        // sent, since that is what has stopped the opening door every time;
+        // only press 2 is dropped. The door stays stopped and the next close
+        // request starts a normal force-close from Stopped.
+        stopOnly = (s == GarageDoorCurrentState::CURR_OPENING);
     }
 
     // log-audit-20260515-009: reentry cooldown — block a second FC sequence
@@ -3681,14 +3729,22 @@ void door_command_force_close(uint32_t hold_ms)
     if (hold_ms > 15000) hold_ms = 15000;
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
-    force_close_retry_on_sequence_start(hold_ms);
+    __atomic_store_n(&fcStopOnly, stopOnly, __ATOMIC_RELEASE);
+    if (stopOnly)
+        force_close_retry_cancel("close request on an opening door"); // a stop is never retried
+    else
+        force_close_retry_on_sequence_start(hold_ms);
     // forceCloseInProgress = true is implicit — TAS above already set it.
     // detach forceCloseGapTimer: defensive kill before starting a fresh
     // 2-attempt sequence — ensures no stale gap-timer from a prior aborted
     // sequence can fire concurrently with the new press 1.
     forceCloseGapTimer.detach();
 
-    if (forceCloseSingleHoldCached)
+    if (stopOnly)
+    {
+        ESP_LOGI(TAG, "FORCE CLOSE: door is opening; one press to stop it, no second press (hold=%lums)", hold_ms);
+    }
+    else if (forceCloseSingleHoldCached)
     {
         ESP_LOGI(TAG, "FORCE CLOSE: starting single-hold sequence (hold=%lums)", hold_ms);
     }
@@ -3977,6 +4033,7 @@ void door_command_force_close(uint32_t /*hold_ms*/) {}
 void force_close_drain_pending_arm()     {}
 void force_close_drain_pending_clear()   {}
 void force_close_retry_cancel(const char * /*why*/) {}
+bool force_close_in_progress() { return false; }
 // HK-FC: same-shape stub for the gdolib path. cache lives only in the
 // non-gdolib branch alongside door_command_force_close itself.
 void comms_refresh_force_close_hold_ms() {}
@@ -4106,6 +4163,14 @@ static bool door_command_open_impl()
                                 // failed — abort the longer completion watchdog too.
                                 checkDoorCompleted.detach();
                                 ESP_LOGE(TAG, "Door is supposed to be opening but is not.  Current state: %s", DOOR_STATE(garage_door.current_state));
+                                // A door stopped part-way that ignored the press is still
+                                // stopped part-way. Reporting Closed here showed a half-open
+                                // door as shut (2026-12-11 13:54:25).
+                                if (garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED)
+                                {
+                                    notify_homekit_current_door_state_change(GarageDoorCurrentState::CURR_STOPPED);
+                                    return;
+                                }
                                 notify_homekit_current_door_state_change(GarageDoorCurrentState::CURR_CLOSED);
                                 notify_homekit_target_door_state_change(GarageDoorTargetState::TGT_CLOSED); });
 #endif
@@ -4119,11 +4184,29 @@ void door_command_open()
 GarageDoorCurrentState open_door()
 {
     force_close_retry_cancel("open request");
+#ifndef USE_GDOLIB
+    // An Open while a force-close sequence is between presses (the 500 ms
+    // callback window after a hold, or the 1.5 s gap) cancels the rest of it.
+    // The hold itself is handled by the TTCtimer branch below. This cannot
+    // take back a press the opener already accepted: the door may still
+    // start closing. Deferred clear, because this runs off loopTask; the
+    // release callback then sends its release and skips attempt 2, and the
+    // drain detaches the gap timer.
+    if (!TTCtimer.active() && force_close_in_progress())
+    {
+        ESP_LOGI(TAG, "FORCE CLOSE: cancelled by open request (between presses)");
+        request_force_close_clear("open request between force-close presses");
+    }
+#endif
     if (TTCtimer.active())
     {
         // We are in a time-to-close delay timeout.
         // Effect of open is to cancel the timeout (leaving door open)
         ESP_LOGI(TAG, "Door assumed to be open, canceling TTC delay timer");
+#ifndef USE_GDOLIB
+        // Was the timer a force-close hold (not an ordinary time-to-close delay)?
+        const bool wasForceCloseHold = force_close_in_progress();
+#endif
         // detach TTCtimer: open_door cancels TTC delay (or force-close press
         // hold). v40/W15: paired with request_force_close_clear() below.
         TTCtimer.detach();
@@ -4136,12 +4219,26 @@ GarageDoorCurrentState open_door()
         // If that timer was a force-close hold, its release will now never be
         // sent. Send it here so the next press is not ignored by the opener.
         release_unreleased_fc_press("open request cancelled the hold");
+        // The cancelled delay also left its light-button presses unreleased
+        // (see the Closing branch of update_door_state).
+        if (doorControlType == 1)
+            sec1_light_release(2);
 #endif
         // Reset light to state it was at before delay start.
         set_light(TTCwasLightOn);
         // This will force us to send current state to browser, so it reports correct state.
         last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
+#ifndef USE_GDOLIB
+        // A force-close press on an opening door leaves it Stopped with the
+        // hold still running for a few seconds. An Open tapped then used to
+        // cancel the hold and do nothing else, reporting Open for a door that
+        // was stopped half-way. Carry on below and open it.
+        if (!(wasForceCloseHold && garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED))
+            return GarageDoorCurrentState::CURR_OPEN;
+        ESP_LOGI(TAG, "Door is stopped part-way; opening it");
+#else
         return GarageDoorCurrentState::CURR_OPEN;
+#endif
     }
 
     // safety. Snapshot once: loopTask (status parser) and esp_timer (watchdog
@@ -4369,6 +4466,12 @@ GarageDoorCurrentState close_door(bool bypass_ttc)
         // timer being killed was a force-close press 1 hold, the release
         // callback is gone — request_force_close_clear unwinds the state.
         request_force_close_clear("close_door bypass_ttc during force-close window");
+#ifndef USE_GDOLIB
+        // Same as open_door: the cancelled timer never sends its releases.
+        release_unreleased_fc_press("wired close cancelled the hold");
+        if (doorControlType == 1)
+            sec1_light_release(2);
+#endif
         set_light(TTCwasLightOn);
     }
 
@@ -4506,6 +4609,12 @@ GarageDoorCurrentState toggle_door(bool bypass_ttc)
         // toggle_door (hardwired control) cancelling TTCtimer can clobber
         // a force-close press hold; request_force_close_clear unwinds.
         request_force_close_clear("toggle_door during force-close window");
+#ifndef USE_GDOLIB
+        // Same as open_door: the cancelled timer never sends its releases.
+        release_unreleased_fc_press("wired toggle cancelled the hold");
+        if (doorControlType == 1)
+            sec1_light_release(2);
+#endif
         set_light(TTCwasLightOn);
     }
 
@@ -4771,6 +4880,13 @@ void sec1_light_release(uint8_t howManyReleases, uint32_t delay)
 
 bool set_light(bool value, bool verify)
 {
+    // Same start-up window as door_command(): a light press makes the opener
+    // reply, which would be mistaken for a wall panel.
+    if (doorControlType == 1 && !wallPanelDetected && !garage_door.wallPanelEmulated)
+    {
+        ESP_LOGW(TAG, "Light command ignored: still starting up (looking for a wall panel)");
+        return false;
+    }
     // return value: true = light state changed, else state unchanged
     if (verify && (garage_door.light == value))
     {
