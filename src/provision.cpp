@@ -76,15 +76,15 @@ void disable_improv()
     return;
 }
 
-void set_state(improv::State state)
+// Send a single-byte Improv packet (current state or error state).
+static void send_single_byte_packet(uint8_t type, uint8_t value)
 {
-
     std::vector<uint8_t> data = {'I', 'M', 'P', 'R', 'O', 'V'};
     data.resize(11);
     data[6] = improv::IMPROV_SERIAL_VERSION;
-    data[7] = improv::TYPE_CURRENT_STATE;
+    data[7] = type;
     data[8] = 1;
-    data[9] = state;
+    data[9] = value;
 
     uint8_t checksum = 0x00;
     for (uint8_t d : data)
@@ -92,6 +92,11 @@ void set_state(improv::State state)
     data[10] = checksum;
 
     Serial.write(data.data(), data.size());
+}
+
+void set_state(improv::State state)
+{
+    send_single_byte_packet(improv::TYPE_CURRENT_STATE, state);
 }
 
 void send_response(std::vector<uint8_t> &response)
@@ -113,19 +118,7 @@ void send_response(std::vector<uint8_t> &response)
 
 void set_error(improv::Error error)
 {
-    std::vector<uint8_t> data = {'I', 'M', 'P', 'R', 'O', 'V'};
-    data.resize(11);
-    data[6] = improv::IMPROV_SERIAL_VERSION;
-    data[7] = improv::TYPE_ERROR_STATE;
-    data[8] = 1;
-    data[9] = error;
-
-    uint8_t checksum = 0x00;
-    for (uint8_t d : data)
-        checksum += d;
-    data[10] = checksum;
-
-    Serial.write(data.data(), data.size());
+    send_single_byte_packet(improv::TYPE_ERROR_STATE, error);
 }
 
 std::vector<std::string> getLocalUrl()
