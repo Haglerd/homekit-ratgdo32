@@ -10,6 +10,15 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.107 (2026-12-11) — one force-close retry after an unrequested reversal; blinded beam shown as an obstruction
+
+- **Retry.** With the sun on the photo-eye the Sec+1.0 opener sometimes backs out of a force-close part-way and reopens the door, though the firmware sends the same bytes as in closes that finish. When a close started by a force-close reverses and no one asked for it, force-close runs once more as soon as the door reports open. One retry per request, for every force-close including the auto-close timer. Any user door request cancels it. If the retry reverses too, the door stays open.
+- **Retry limits.** The firmware cannot tell the sun from a real obstacle or a remote/wall-button press. In the logs of 2026-12-11 a force-close directly after a reversal closed 4 times out of 5, so this improves the odds rather than guaranteeing a closed door.
+- **Obstruction display.** The opener reported its beam interrupted (`0x39 = 0x04`) for minutes on an open door while the web page and HomeKit showed clear. Ten seconds of that on a door that is not moving now sets the obstruction flag; it clears when the beam is restored. Display only: no door command is gated on it.
+- **Not changed.** Force-close presses, holds, gap and cooldown, and the .106 release-before-stop behaviour.
+- **Not run on hardware before release.** Builds for all three ESP32 envs; independently reviewed, state table in PR #244.
+- **Files**: `src/comms.cpp`, `src/comms.h`, `src/web.cpp`, `src/homekit.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.106 (2026-12-11) — Open/Stop during a Sec+1.0 force-close is no longer ignored by the opener
 
 - **Problem.** A force-close sends a button press whose release is only sent when the hold timer expires; every successful force-close cancels that timer when the door reports Closing, so the press stayed held and the opener ignored the next press. Measured on .105 with debug logging: an Open 4.9 s into a force-close transmitted `0x30 0x31 0x31` with good echoes and the door ran fully closed.
