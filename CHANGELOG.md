@@ -10,6 +10,19 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.111 (2026-12-11) — backlog cleanup, four small fixes, Arduino core 3.3.13
+
+- **Auto-close hold.** Auto-close fired its force-close with a fixed 3500 ms hold; it now uses the configured hold for the active press mechanic, as the HomeKit tile does. No change when the 2-attempt hold is 3500 ms.
+- **Room occupancy.** Enabling it from the settings page now reaches HomeKit without a reboot.
+- **Saved settings.** Reading a saved string setting with memory exhausted used a failed allocation; it now returns the default. The NVS stats line is no longer logged from an uninitialised struct.
+- **Status JSON.** The newline scrub re-measured the 2 KB buffer on every character; it now makes one pass.
+- **Tidy-ups with no behaviour change.** Named constants, dead code removed and small shared helpers (#182, #183, #189, #190, #191, #193, #209, #210, #213, #214, #223, #228, #229). Nothing inside the force-close, open-intent or door state functions changed other than the auto-close hold value and literals replaced by identical constants.
+- **Backlog.** Every open audit issue was checked against the current code; 37 that were not real problems were closed with the reason and no code change. #156 and #199 stay open: they need a crash backtrace or power evidence, not code.
+- **Platform.** Arduino core 3.3.11 to 3.3.13 (ESP-IDF 5.5.6), for its web server hang, authentication and network write fixes. Costs about 29.5 KB of flash (local build 93.0%). Core 4.0 does not build with HomeSpan 2.1.8. Local builds now need PlatformIO Core 6.2.0.
+- **Heap figure.** `/heap` `min_free_heap_ever` adds the low mark of each memory region, reached at different times, so it reads far lower than memory ever was at one moment; `/status.json` `minHeap` is the sampled figure to use. No code change.
+- **Not run on hardware before release.** All of it: the platform change, auto-close with a non-default hold, and enabling room occupancy at runtime. Builds for all three ESP32 envs; each group independently reviewed.
+- **Files**: `src/comms.cpp`, `src/comms.h`, `src/config.cpp`, `src/config.h`, `src/homekit.cpp`, `src/json.h`, `src/log.cpp`, `src/provision.cpp`, `src/serialCLI.cpp`, `src/vehicle.cpp`, `src/web.cpp`, `platformio.ini`, `CLAUDE.md`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.110 (2026-12-11) — stop, then the next tile tap closes
 
 - **What was wrong.** The Home app sends Open for any tap on a door stopped part-way, so after stopping the door with the tile it had to open fully before it could be closed.
