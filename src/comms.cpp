@@ -1412,7 +1412,9 @@ void update_door_state(GarageDoorCurrentState current_state)
 // loopTask only (transmitSec1 and comms_loop_sec1 both run there).
 static byte sec1LateEchoByte = 0;
 static uint32_t sec1LateEchoAtMs = 0;
-static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 100;
+// 250 ms: the age is taken when loopTask parses the byte, not when it arrived,
+// so leave room for a busy loop. Only an identical byte in that time is dropped.
+static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 250;
 
 void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
 {
