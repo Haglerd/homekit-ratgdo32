@@ -999,11 +999,18 @@ nvRamClass::nvRamClass()
     }
 }
 
-int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
+// NVS keys are limited to NVS_KEY_NAME_MAX_SIZE including the null terminator.
+static std::string truncateKey(const std::string &constKey)
 {
     std::string key = constKey;
     if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
         key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    return key;
+}
+
+int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
+{
+    std::string key = truncateKey(constKey);
 
     int32_t value = dflt;
     esp_err_t err = nvs_get_i32(nvHandle, key.c_str(), &value);
@@ -1016,9 +1023,7 @@ int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
 
 std::string nvRamClass::read(const std::string &constKey, const char *dflt)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     std::string value(dflt);
     size_t len;
@@ -1041,9 +1046,7 @@ std::string nvRamClass::read(const std::string &constKey, const char *dflt)
 
 bool nvRamClass::write(const std::string &constKey, const int32_t value, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_i32(nvHandle, key.c_str(), value);
     if (err != ESP_OK)
@@ -1060,9 +1063,7 @@ bool nvRamClass::write(const std::string &constKey, const int32_t value, bool co
 
 bool nvRamClass::readBlob(const std::string &constKey, void *value, size_t size)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_get_blob(nvHandle, key.c_str(), value, &size);
     if (err != ESP_OK)
@@ -1075,9 +1076,7 @@ bool nvRamClass::readBlob(const std::string &constKey, void *value, size_t size)
 
 bool nvRamClass::writeBlob(const std::string &constKey, const void *value, size_t size, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_blob(nvHandle, key.c_str(), value, size);
     if (err != ESP_OK)
@@ -1094,9 +1093,7 @@ bool nvRamClass::writeBlob(const std::string &constKey, const void *value, size_
 
 bool nvRamClass::write(const std::string &constKey, const char *value, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_str(nvHandle, key.c_str(), value);
     if (err != ESP_OK)
@@ -1113,9 +1110,7 @@ bool nvRamClass::write(const std::string &constKey, const char *value, bool comm
 
 bool nvRamClass::erase(const std::string &constKey)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_erase_key(nvHandle, key.c_str());
     if (err != ESP_OK)
