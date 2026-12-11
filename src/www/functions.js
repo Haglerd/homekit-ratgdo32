@@ -1192,7 +1192,8 @@ async function checkVersion(progress = "dotdot1") {
             // to change. Only this device-side fetch path does.
             serverStatus.downloadURL = "https://" + gitUser.toLowerCase() + ".github.io/" + gitRepo + "/firmware/" + asset.name;
             msg = "You have newest release";
-            if (serverStatus.firmwareVersion < latest.tag_name) {
+            // Numeric compare so .99 sorts before .100 (upstream be462b4).
+            if (serverStatus.firmwareVersion?.localeCompare(latest.tag_name, undefined, { numeric: true }) < 0) {
                 // Newest version at GitHub is greater from that installed
                 msg = "Update available  (" + latest.tag_name + ")";
             }
