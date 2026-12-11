@@ -2267,7 +2267,10 @@ boolean DEV_GarageDoor::update()
     // redundancy guard below can drop it (an Open on an opening door is).
     if (target->getNewVal() == target->OPEN)
         force_close_retry_cancel("HomeKit Open");
-    if (hk_target_is_redundant(target->getNewVal(), "primary tile")) return true;
+    // An Open while a force-close is still working the button must reach
+    // open_door() to cancel it, even though the door still reads Open.
+    const bool openCancelsFc = (target->getNewVal() == target->OPEN) && force_close_in_progress();
+    if (!openCancelsFc && hk_target_is_redundant(target->getNewVal(), "primary tile")) return true;
     GarageDoorCurrentState state;
     if (target->getNewVal() == target->OPEN)
     {
@@ -2354,7 +2357,8 @@ boolean DEV_GarageDoorForceClose::update()
     ESP_LOGI(TAG, "Force-close tile target: %s", DOOR_STATE(tgt));
     if (tgt == target->OPEN)
         force_close_retry_cancel("HomeKit Open (FC tile)");
-    if (hk_target_is_redundant(tgt, "FC tile")) return true;
+    const bool openCancelsFc = (tgt == target->OPEN) && force_close_in_progress();
+    if (!openCancelsFc && hk_target_is_redundant(tgt, "FC tile")) return true;
     if (tgt == target->OPEN)
     {
         // Open mirrors a normal open — no hold-override needed.

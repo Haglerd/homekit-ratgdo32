@@ -64,6 +64,9 @@ extern void force_close_drain_pending_clear();
 // Cancel a pending force-close retry (see fcRetryPending in comms.cpp). Call
 // at the entry of every user door request, before any early return.
 extern void force_close_retry_cancel(const char *why);
+// True while a force-close sequence owns the door button (hold, callback
+// window or gap). Lets a user Open bypass "already open" guards to cancel it.
+extern bool force_close_in_progress();
 #if defined(ESP8266) || !defined(USE_GDOLIB)
 extern GarageDoorCurrentState toggle_door(bool bypass_ttc = false);
 #endif
