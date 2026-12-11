@@ -2809,6 +2809,39 @@ bool process_PacketAction(PacketAction &pkt_ac)
     return false;
 }
 
+// Sec+1.0 force-close sends a door-button press whose release is sent only
+// when the hold timer expires. Every successful force-close cancels that timer
+// (door reports Closing), so the press is left unreleased, and the opener then
+// ignores the next press: it sees no new edge. Measured on .105 with debug
+// logging: FC press 0x30, no release, then a stop (0x30 0x31 0x31) 4.9 s later
+// was ignored and the door ran closed. The hold itself is left alone (it may be
+// what carries a force-close past the sensors); instead the next door command
+// releases it first. Set/cleared from esp_timer, HomeSpan and loopTask.
+static volatile bool fcPressUnreleased = false;
+
+static void release_unreleased_fc_press(const char *why)
+{
+    if (doorControlType != 1)
+        return;
+    if (!__atomic_exchange_n(&fcPressUnreleased, false, __ATOMIC_ACQ_REL))
+        return;
+    PacketData data;
+    data.type = PacketDataType::DoorAction;
+    data.value.door_action.action = DoorAction::Close;
+    data.value.door_action.pressed = false;
+    data.value.cmd = secplus1Codes::DoorButtonRelease;
+    data.value.door_action.id = 1;
+    Packet pkt = Packet(PacketCommand::DoorAction, data, id_code);
+    PacketAction pkt_ac = {pkt, true, 0};
+    if (!txQueuePush(&pkt_ac))
+    {
+        ESP_LOGE(TAG, "FORCE CLOSE: tx queue full releasing held press (%s)", why);
+        __atomic_store_n(&fcPressUnreleased, true, __ATOMIC_RELEASE); // try again on the next command
+        return;
+    }
+    ESP_LOGI(TAG, "FORCE CLOSE: released held press (%s)", why);
+}
+
 bool door_command(DoorAction action)
 {
     if (doorControlType != 3)
@@ -2874,6 +2907,10 @@ bool door_command(DoorAction action)
             last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
             return false;
         }
+
+        // A force-close press may still be held (see fcPressUnreleased).
+        // Release it first or the opener ignores the press below.
+        release_unreleased_fc_press("before next door command");
 
         // SECURITY1.0/2.0 commands
         PacketData data;
@@ -3117,6 +3154,7 @@ static void send_force_close_release_then_maybe_retry()
         if (stillInProgress) request_force_close_clear("tx queue full on release");
         return;
     }
+    __atomic_store_n(&fcPressUnreleased, false, __ATOMIC_RELEASE);
     // Sec+1.0 normally sends release twice for reliability — preserve that here too.
     if (!txQueuePush(&pkt_ac))
     {
@@ -3206,6 +3244,7 @@ static void send_force_close_press()
         request_force_close_clear("tx queue full on press");
         return;
     }
+    __atomic_store_n(&fcPressUnreleased, true, __ATOMIC_RELEASE);
 
     // Schedule release via delayFnCall — which also runs the TTC warning
     // sequence (light-press flashes during the delay). The TTC warning is
@@ -3868,6 +3907,11 @@ GarageDoorCurrentState open_door()
         // TTC release callback never fires after detach. Same v17 pattern,
         // never propagated to this open_door site.
         request_force_close_clear("open_door during TTC/force-close window");
+#ifndef USE_GDOLIB
+        // If that timer was a force-close hold, its release will now never be
+        // sent. Send it here so the next press is not ignored by the opener.
+        release_unreleased_fc_press("open request cancelled the hold");
+#endif
         // Reset light to state it was at before delay start.
         set_light(TTCwasLightOn);
         // This will force us to send current state to browser, so it reports correct state.
