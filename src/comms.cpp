@@ -1418,6 +1418,11 @@ static uint32_t sec1LateEchoAtMs = 0;
 // so leave room for a busy loop. Only an identical byte in that time is dropped.
 static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 250;
 
+// How long the opener must report its beam interrupted on a stationary door
+// before it is shown as an obstruction. Long enough to skip the few seconds
+// the bit lingers after the door stops.
+static constexpr uint32_t SEC1_BEAM_HELD_MS = 10000;
+
 void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
 {
     switch (key)
@@ -1681,6 +1686,62 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
                 {
                     // User want to trigger motion sensor based on obstruction beam
                     notify_homekit_motion(true);
+                }
+            }
+        }
+
+        // Beam reported interrupted (bit 2) for a sustained time on a door
+        // that is not moving is an obstruction too, not just motion. Measured
+        // 2026-12-11: with debug logging on and no sun, 0x39 stayed 0x00
+        // through an open, a wait and a close; with the sun on the photo-eye
+        // it read 0x04 for minutes on an open door, the opener refused a
+        // normal close, and the firmware still reported "clear". Display
+        // only: nothing gates a door command on garage_door.obstructed.
+        if (!garage_door.pinModeObstructionSensor)
+        {
+            static uint32_t beamSinceMs = 0; // 0 = not timing
+            static bool beamHeld = false;
+            const GarageDoorCurrentState cs = garage_door.current_state;
+            const bool stationary = (cs == GarageDoorCurrentState::CURR_OPEN ||
+                                     cs == GarageDoorCurrentState::CURR_CLOSED ||
+                                     cs == GarageDoorCurrentState::CURR_STOPPED);
+            if (!bitRead(value, 2))
+            {
+                beamSinceMs = 0;
+                if (beamHeld)
+                {
+                    beamHeld = false;
+                    // The change handler above has normally cleared it already.
+                    if (garage_door.obstructed && !bitRead(value, 0))
+                    {
+                        ESP_LOGI(TAG, "Obstruction: Clear (beam restored) (%s)", timeString());
+                        notify_homekit_obstruction(false);
+                        digitalWrite(STATUS_OBST_PIN, true);
+                    }
+                }
+            }
+            else if (!stationary)
+            {
+                // Bit 2 is normal while the door moves; do not time across travel.
+                beamSinceMs = 0;
+            }
+            else if (!beamHeld)
+            {
+                const uint32_t nowMs = (uint32_t)_millis();
+                if (beamSinceMs == 0)
+                {
+                    beamSinceMs = nowMs ? nowMs : 1u;
+                }
+                else if ((uint32_t)(nowMs - beamSinceMs) >= SEC1_BEAM_HELD_MS)
+                {
+                    beamHeld = true;
+                    if (!garage_door.obstructed)
+                    {
+                        ESP_LOGI(TAG, "Obstruction: Obstructed (beam interrupted for %lus on a stationary door) (%s)",
+                                 (unsigned long)(SEC1_BEAM_HELD_MS / 1000u), timeString());
+                        notify_homekit_obstruction(true);
+                        digitalWrite(STATUS_OBST_PIN, false);
+                    }
                 }
             }
         }
