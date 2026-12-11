@@ -1388,6 +1388,13 @@ void update_door_state(GarageDoorCurrentState current_state)
         if (current_state != prev_current_state)
         {
             __atomic_store_n(&doorCmdPendingAtMs, 0u, __ATOMIC_RELEASE);
+            // Remember how the door came to be stopped. Only a door stopped on
+            // its way up may be closed by the Home tile's next tap; one that
+            // stopped on its way down may have stopped on something.
+            if (current_state == GarageDoorCurrentState::CURR_STOPPED)
+                doorStoppedWhileOpening = (prev_current_state == GarageDoorCurrentState::CURR_OPENING);
+            else
+                doorStoppedWhileOpening = false;
         }
         notify_homekit_current_door_state_change(current_state);
         notify_homekit_target_door_state_change(target_state);
@@ -2968,6 +2975,11 @@ static volatile uint32_t fcRetryHoldMs = 3500;
 // Written at sequence start (owner of the in-progress flag), read by the
 // release callback on the esp_timer task.
 static volatile bool fcStopOnly = false;
+// Set when a stop-only press completes: the clear that follows does not
+// start the re-entry cooldown, so the next tap can close the stopped door
+// at once. The cooldown guards a door that has just started closing; here
+// the door is standing still.
+static volatile bool fcNoCooldownOnce = false;
 
 // Open intent (Sec+1.0). An Open request cannot always produce an opening
 // door: a force-close press the opener has already accepted still starts the
@@ -3370,7 +3382,10 @@ static void clear_force_close_state(const char *reason)
     // acquire-load and uses it to gate a possibly-concurrent second FC
     // request. Releasing the timestamp first guarantees any task that
     // sees inProgress=false will also see the fresh timestamp.
-    __atomic_store_n(&forceCloseClearedAtMs, _millis(), __ATOMIC_RELEASE);
+    {
+        const bool noCooldown = __atomic_exchange_n(&fcNoCooldownOnce, false, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&forceCloseClearedAtMs, noCooldown ? (_millis_t)0 : _millis(), __ATOMIC_RELEASE);
+    }
     __atomic_clear(&forceCloseInProgress, __ATOMIC_RELEASE);
 }
 
@@ -3490,9 +3505,10 @@ static void send_force_close_release_then_maybe_retry()
 
     // Stop-only (close request on an opening door): press 1 has stopped the
     // door; do not go on to press 2, which would close it.
-    if (__atomic_load_n(&fcStopOnly, __ATOMIC_ACQUIRE))
+    if (__atomic_exchange_n(&fcStopOnly, false, __ATOMIC_ACQ_REL))
     {
         ESP_LOGI(TAG, "FORCE CLOSE: stop-only press released; door left as it is");
+        __atomic_store_n(&fcNoCooldownOnce, true, __ATOMIC_RELEASE);
         request_force_close_clear("stop-only press complete");
         return;
     }
@@ -3679,6 +3695,23 @@ void door_command_force_close(uint32_t hold_ms)
         // only press 2 is dropped. The door stays stopped and the next close
         // request starts a normal force-close from Stopped.
         stopOnly = (s == GarageDoorCurrentState::CURR_OPENING);
+        // A close request while the stop-only press is still held on a door
+        // it has already stopped: let the sequence run on to its second
+        // press, which closes the door (the full sequence closed a stopped
+        // door every time before .108). Without this the request was refused
+        // as "already in progress" for the rest of the hold.
+        // Not in single-hold mode, which has no second press: there the
+        // request is refused below as already in progress. The exchange and
+        // the one in the release callback let exactly one side win.
+        if (s == GarageDoorCurrentState::CURR_STOPPED &&
+            !forceCloseSingleHoldCached &&
+            __atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE) &&
+            __atomic_exchange_n(&fcStopOnly, false, __ATOMIC_ACQ_REL))
+        {
+            ESP_LOGI(TAG, "FORCE CLOSE: close requested during the stop press; continuing to the closing press");
+            force_close_retry_on_sequence_start(forceCloseHoldMsCached);
+            return;
+        }
     }
 
     // log-audit-20260515-009: reentry cooldown — block a second FC sequence
@@ -3779,6 +3812,8 @@ void door_command_force_close(uint32_t hold_ms)
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
     __atomic_store_n(&fcStopOnly, stopOnly, __ATOMIC_RELEASE);
+    // A flag left over from an earlier stop must not strip this sequence's cooldown.
+    __atomic_store_n(&fcNoCooldownOnce, false, __ATOMIC_RELEASE);
     if (stopOnly)
         force_close_retry_cancel("close request on an opening door"); // a stop is never retried
     else
