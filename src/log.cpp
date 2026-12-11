@@ -27,6 +27,8 @@
 #include <esp_rom_sys.h>    // v.92: esp_rom_printf in panic snapshot (panic-safe printf)
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>  // v.92: pcTaskGetName for the task that panicked
+#include <lwip/opt.h>
+#include <arch/sys_arch.h>  // sys_thread_tcpip(LWIP_CORE_LOCK_QUERY_HOLDER)
 #endif
 
 // RATGDO project includes
@@ -35,6 +37,13 @@
 #include "utilities.h"
 #include "web.h"
 #include "instrumentation.h"
+
+#ifndef ESP8266
+// Protected by logMutex. Absolute count of bytes ever appended to msgBuffer,
+// so a log download that releases the mutex between chunks can tell when newer
+// messages have overwritten bytes it has not copied yet (upstream 83d9b1a).
+static uint64_t logAppendBytes = 0;
+#endif
 
 // Logger tag
 static const char *TAG = "ratgdo-logger";
@@ -78,6 +87,20 @@ esp_log_level_t logLevel = ESP_LOG_VERBOSE;
 // Allows us to intercept all ESP_LOGx() even outside our code.
 void esp_log_hook(const char *fmt, va_list args)
 {
+#ifndef ESP8266
+    // Serial.begin() / Serial.print() can block on UART driver locks. A task
+    // that logs while holding the lwIP core lock must not wait on anything, so
+    // go straight to the logger (which only tries its mutex in that case) or
+    // to the ROM console (upstream e0bf453, d95a4f3).
+    if (sys_thread_tcpip(LWIP_CORE_LOCK_QUERY_HOLDER))
+    {
+        if (ratgdoLogger)
+            ratgdoLogger->logToBuffer(fmt, args);
+        else if (!suppressSerialLog)
+            esp_rom_vprintf(fmt, args);
+        return;
+    }
+#endif
     if (!Serial)
     {
         // Before we can log anything, we need to initialize the serial port.
@@ -357,8 +380,20 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     // periodic health log instead of disappearing into the deadlock.
 #ifndef ESP8266
     uint32_t mtxT0 = (uint32_t)(esp_timer_get_time() / 1000ULL);
-#endif
+    // The lwIP core lock is not recursive. If this task holds it, waiting for
+    // logMutex can deadlock against a logMutex holder that is itself waiting
+    // for the core lock, so only try the mutex; on contention the line goes to
+    // the ROM console and is dropped from the ring (upstream e0bf453, d95a4f3).
+    const bool coreLocked = sys_thread_tcpip(LWIP_CORE_LOCK_QUERY_HOLDER);
+    if (xSemaphoreTakeRecursive(logMutex, coreLocked ? 0 : portMAX_DELAY) != pdTRUE)
+    {
+        if (!suppressSerialLog)
+            esp_rom_vprintf(fmt, args);
+        return;
+    }
+#else
     TAKE_MUTEX();
+#endif
 #ifndef ESP8266
     uint32_t mtxDt = (uint32_t)(esp_timer_get_time() / 1000ULL) - mtxT0;
     // CAS loop atomic-max — pairs with __atomic_exchange_n reader
@@ -395,7 +430,16 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     }
 
     //  print line to the serial port
-    SERIAL_PRINT(lineBuffer);
+#ifndef ESP8266
+    if (coreLocked)
+    {
+        // Serial.print() can wait for a driver mutex or TX space; ROM printf cannot.
+        if (!suppressSerialLog)
+            esp_rom_printf("%s", lineBuffer);
+    }
+    else
+#endif
+        SERIAL_PRINT(lineBuffer);
 
     // copy the line into the message save buffer
     size_t len = strlen(lineBuffer);
@@ -415,6 +459,9 @@ void LOG::logToBuffer(const char *fmt, va_list args)
         msgBuffer->head += len;
     }
     msgBuffer->buffer[msgBuffer->head] = 0; // null terminate
+#ifndef ESP8266
+    logAppendBytes += len;
+#endif
 
     // v24 root-cause fix for the silent-deadlock pattern observed on 5/4:
     // SSEBroadcastState writes synchronously to every SSE TCP subscriber.
@@ -543,7 +590,9 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     const bool heapStarved = esp_get_free_heap_size() < SYSLOG_HEAP_FLOOR_BYTES;
     // Belt-and-suspenders: ESP-IDF can route ISR-deferred logs through
     // us as well. Skip broadcast + syslog on those too.
-    if (fromNetworkTask || heapStarved || xPortInIsrContext())
+    // coreLocked: socket()/sendto() from a task that already holds the
+    // non-recursive lwIP core lock self-deadlocks, whatever the task is called.
+    if (coreLocked || fromNetworkTask || heapStarved || xPortInIsrContext())
     {
         // Drop just the network fan-out; the line is already in the
         // on-device ring buffer (Serial + msgBuffer above) so we
@@ -604,7 +653,9 @@ void LOG::clearCrashLog()
 #else
     esp_core_dump_image_erase();
 #endif
+    TAKE_MUTEX();
     crashCount = 0;
+    GIVE_MUTEX();
 }
 
 // v37: invoked from setup() after initialization is fully complete.
@@ -637,6 +688,8 @@ void LOG::clearMessageBuffer()
     msgBuffer->wrapped = 0;
     msgBuffer->head = 0;
 #ifndef ESP8266
+    // Invalidate any log download that is between chunks: its unread bytes are gone.
+    logAppendBytes += sizeof(msgBuffer->buffer);
     GIVE_MUTEX();
 #endif
 }
@@ -670,15 +723,27 @@ void LOG::printCrashLog(Print &outputDev)
 #else
 void LOG::printCrashLog(Print &outputDev)
 {
+    // rtcCrashLog is written only by the panic handler, which then resets the
+    // device. Snapshot the mutable metadata, then do the flash access and the
+    // (possibly blocking) network output without holding the logger lock, so
+    // other tasks can keep logging during a /crashlog download (upstream 83d9b1a).
     TAKE_MUTEX();
-    if (crashCount > 0)
+    const int32_t savedCrashCount = crashCount;
+    const time_t savedCrashTime = crashTime;
+    const _millis_t savedCrashUpTime = crashUpTime;
+    // toHHMMSSmmm() returns a static buffer that logToBuffer() also writes
+    // (under logMutex), so format it while we hold the lock.
+    char crashUpStr[16];
+    strlcpy(crashUpStr, toHHMMSSmmm(savedCrashUpTime), sizeof(crashUpStr));
+    GIVE_MUTEX();
+    if (savedCrashCount > 0)
     {
-        if (crashTime)
+        if (savedCrashTime)
         {
-            outputDev.printf("Server boot time: %llu (%s)\n", crashTime - (crashUpTime / 1000), timeString(crashTime - (crashUpTime / 1000)));
-            outputDev.printf("Server crash time: %llu (%s)\n", crashTime, timeString(crashTime));
+            outputDev.printf("Server boot time: %llu (%s)\n", savedCrashTime - (savedCrashUpTime / 1000), timeString(savedCrashTime - (savedCrashUpTime / 1000)));
+            outputDev.printf("Server crash time: %llu (%s)\n", savedCrashTime, timeString(savedCrashTime));
         }
-        outputDev.printf("Server uptime: %llu ms (%s)\n", crashUpTime, toHHMMSSmmm((_millis_t)crashUpTime));
+        outputDev.printf("Server uptime: %llu ms (%s)\n", savedCrashUpTime, crashUpStr);
         outputDev.printf("Crash reason: %s\n", reasonString);
         outputDev.printf("Firmware version: %s\n\n", crashVersion);
         outputDev.flush();
@@ -698,13 +763,13 @@ void LOG::printCrashLog(Print &outputDev)
         {
             if (esp_core_dump_get_summary(summary) == ESP_OK)
             {
-                if (crashCount <= 0)
+                if (savedCrashCount <= 0)
                     outputDev.print("No saved message log available.\n");
 
                 outputDev.print("\n\n");
                 outputDev.printf("Crash in task: %s, at address: 0x%08lX\n", summary->exc_task, summary->exc_pc);
                 outputDev.print("Decode backtrace with this Linux command:\n\n");
-                if (crashCount > 0)
+                if (savedCrashCount > 0)
                     outputDev.printf("addr2line -p -f -C -e homekit-ratgdo32-v%s.elf \\\n", crashVersion);
                 else
                     outputDev.print("addr2line -p -f -C -e firmware.elf \\\n");
@@ -725,7 +790,6 @@ void LOG::printCrashLog(Print &outputDev)
     {
         outputDev.print("\n\nNo core dump image available.\n");
     }
-    GIVE_MUTEX();
 }
 
 void LOG::saveMessageLog()
@@ -810,20 +874,94 @@ void LOG::printSavedLog(Print &outputDev)
 
 void LOG::printMessageLog(Print &outputDev, bool slow)
 {
+#ifndef ESP8266
+    // Stream the ring through a small stack chunk, holding logMutex only while
+    // copying. Holding it across the whole network download blocked every task
+    // that logs for as long as the client took to read (upstream 83d9b1a).
+    uint64_t end = 0;  // absolute position one past the last byte to send
+    uint64_t next = 0; // absolute position of the next byte to copy
+    size_t index = 0;  // ring index matching next
+    char chunk[256];
+    size_t length = 0;
+    // Call only with logMutex held; the stack chunk stays stable during I/O.
+    auto copyChunk = [&]()
+    {
+        const size_t capacity = sizeof(msgBuffer->buffer);
+        length = static_cast<size_t>(std::min<uint64_t>(sizeof(chunk), end - next));
+        const size_t first = std::min(length, capacity - index);
+        memcpy(chunk, msgBuffer->buffer + index, first);
+        if (first < length)
+            memcpy(chunk + first, msgBuffer->buffer, length - first);
+        index = (index + length) % capacity;
+        next += length;
+    };
     TAKE_MUTEX();
+    // toHHMMSSmmm() returns a static buffer that logToBuffer() also writes
+    // (under logMutex), so format the uptime while we hold the lock.
+    const int64_t upTime = (int64_t)_millis();
+    char upTimeStr[16];
+    strlcpy(upTimeStr, toHHMMSSmmm((_millis_t)upTime), sizeof(upTimeStr));
+    if (msgBuffer)
+    {
+        end = logAppendBytes;
+        const size_t capacity = sizeof(msgBuffer->buffer);
+        // When wrapped, head points at the terminator of the newest line; the
+        // oldest surviving byte is the one after it.
+        const size_t saved = msgBuffer->wrapped ? capacity - 1 : msgBuffer->head;
+        next = end - saved;
+        index = msgBuffer->wrapped ? (msgBuffer->head + 1) % capacity : 0;
+        if (next < end)
+            copyChunk();
+    }
+    GIVE_MUTEX();
+#else
+    const int64_t upTime = (int64_t)_millis();
+    const char *upTimeStr = toHHMMSSmmm((_millis_t)upTime);
+#endif
     if (clockSet)
     {
         time_t now = time(NULL);
         outputDev.printf_P(PSTR("Server boot time: %llu (%s)\n"), lastRebootAt, timeString(lastRebootAt));
         outputDev.printf_P(PSTR("Server log time: %llu (%s)\n"), now, timeString(now));
     }
-    int64_t upTime = (int64_t)_millis();
-    outputDev.printf_P(PSTR("Server uptime: %llu ms (%s)\n"), upTime, toHHMMSSmmm((_millis_t)upTime));
+    outputDev.printf_P(PSTR("Server uptime: %llu ms (%s)\n"), upTime, upTimeStr);
     outputDev.println("Firmware version: " AUTO_VERSION);
     outputDev.printf_P(PSTR("Free heap: %d\n"), free_heap);
     outputDev.printf_P(PSTR("Minimum heap: %d\n"), min_heap);
     outputDev.flush();
 
+#ifndef ESP8266
+    SERIAL_PRINT("Send message log.");
+    while (length)
+    {
+        YIELD();
+        if (outputDev.write(reinterpret_cast<const uint8_t *>(chunk), length) != length)
+            break; // client went away
+        if (slow)
+            outputDev.flush();
+
+        bool overwritten = false;
+        TAKE_MUTEX();
+        length = 0;
+        if (next < end)
+        {
+            // Unsigned distance; also true after clearMessageBuffer() bumps the counter.
+            if (logAppendBytes - next > sizeof(msgBuffer->buffer) - 1)
+                overwritten = true;
+            else
+                copyChunk();
+        }
+        GIVE_MUTEX();
+        if (overwritten)
+        {
+            outputDev.print("\nLog truncated: newer messages overwrote unread log data.\n");
+            break;
+        }
+    }
+    outputDev.flush();
+    SERIAL_PRINT("\n");
+#else
+    // Single threaded; keep the original output path.
     if (msgBuffer)
     {
         // +1 head points to a zero (null terminator of previous log line) which we need to skip.
@@ -864,7 +1002,7 @@ void LOG::printMessageLog(Print &outputDev, bool slow)
         }
         SERIAL_PRINT("\n");
     }
-    GIVE_MUTEX();
+#endif
 }
 
 /****************************************************************************
