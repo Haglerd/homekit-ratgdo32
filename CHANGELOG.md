@@ -10,6 +10,16 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.110 (2026-12-11) — stop, then the next tile tap closes
+
+- **What was wrong.** The Home app sends Open for any tap on a door stopped part-way, so after stopping the door with the tile it had to open fully before it could be closed.
+- **Fix.** On Sec+1.0 a tile tap on a door that stopped on its way up closes it (force-close when that is the tile mode). A door that stopped on its way down is opened as before and is never driven down again. Open from the web page still opens a stopped door.
+- **Quick second tap.** A close request while the stop press is still held lets the sequence run on to its closing press (2-attempt mode). A completed stop press no longer starts the 3-second re-entry cooldown, so a tap right after it is not refused.
+- **On-door results for .109** (before this change): after an Open, a door that started down was turned round 5 of 5 times; force-close, stop while opening and Open while closing all worked.
+- **Not changed.** A force-close from an open door.
+- **Not run on hardware before release.** The tile path and the quick second tap. Builds for all three ESP32 envs; two independent reviews, transitions in PR.
+- **Files**: `src/comms.cpp`, `src/comms.h`, `src/homekit.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.109 (2026-12-11) — an Open that sends the door down is turned round
 
 - **What was wrong.** On .108, tested on the door: after a stop, an Open sent the stopped door down and it closed; and a Close followed at once by an Open cancelled the hold but the opener had already accepted the press, so the door closed. A Sec+1.0 opener only knows that its button was pressed.
