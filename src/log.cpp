@@ -214,7 +214,11 @@ static volatile bool panicSnapshotDone = false;
 void panic_handler(arduino_panic_info_t *info, void *arg)
 {
     // As precaution... reset UART pins as failing to do this could cause the door to open/close
+    // gpio_reset_pin() enables the pull-up, and pin HIGH asserts the inverted bus,
+    // so pull TX down as shutdown_comms() does (upstream 32bb101).
     gpio_reset_pin(UART_TX_PIN);
+    gpio_pullup_dis(UART_TX_PIN);
+    gpio_pulldown_en(UART_TX_PIN);
     gpio_reset_pin(UART_RX_PIN);
 
     // crashCount could be negative... indicating that there is a core dump image, but no saved crash log.
@@ -397,7 +401,9 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     size_t len = strlen(lineBuffer);
     size_t available = sizeof(msgBuffer->buffer) - msgBuffer->head;
     memcpy(&msgBuffer->buffer[msgBuffer->head], lineBuffer, min(available, len));
-    if (available < len)
+    // Exact fills must wrap too, otherwise head == sizeof(buffer) and the null
+    // terminator below lands one byte past the ring (upstream 6aab9bc).
+    if (available <= len)
     {
         // we wrapped on the available buffer space
         msgBuffer->wrapped = 1;
