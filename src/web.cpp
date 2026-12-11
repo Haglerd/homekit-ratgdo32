@@ -292,6 +292,11 @@ struct SSESubscription
     // bad delta on the wrap tick — recoverable next tick.
     volatile uint32_t subscribedAt;
     volatile uint32_t lastActivity;
+    // Set by the heartbeat Ticker (esp_timer task), drained on loopTask by
+    // process_sse_heartbeats(). The Ticker no longer builds JSON or writes the
+    // socket itself: that task also runs the TTC, force-close and door-moving
+    // timers, and a slow SSE client could stall them (upstream 03c9a59).
+    volatile bool heartbeatDue;
     // v47: consecutive BUFFER_FULL count for sweep class 5d (wedged on
     // flow control). Reset to 0 on every SseWriteResult::OK; incremented
     // (atomic) on every SseWriteResult::BUFFER_FULL. Sweep reaps the
@@ -374,6 +379,31 @@ static char statusJsonCopy[STATUS_JSON_BUFFER_SIZE];
 SSESubscription * volatile firmwareUpdateSub = NULL;
 uint32_t subscriptionCount = 0;
 
+// OTA tears down the GDO UART and the HomeSpan poll task. If the upload then
+// fails, is aborted, or the browser vanishes before requesting its reboot, the
+// device would sit with door control and HomeKit down until someone rebooted
+// it. Recover with a clean restart from web_loop() instead (upstream c2aacd6).
+// loopTask-only: written in handle_firmware_upload, read in web_loop.
+static bool otaServicesStopped = false;
+static bool otaUploadActive = false;
+static bool otaRecoveryPending = false;
+static _millis_t otaRecoveryStart = 0;
+static uint32_t otaRecoveryDelay = 0;
+static constexpr uint32_t OTA_FAILURE_RESTART_MS = 1000;  // failed / aborted upload
+static constexpr uint32_t OTA_STAGED_RESTART_MS = 30000;  // success, client never asked for reboot
+
+static void recoverStoppedOTAServices()
+{
+    if (!otaRecoveryPending || otaUploadActive)
+        return;
+    if ((uint32_t)(_millis() - otaRecoveryStart) < otaRecoveryDelay)
+        return;
+    otaRecoveryPending = false;
+    ESP_LOGW(TAG, "Restarting to restore services stopped for firmware upload");
+    server.stop();
+    sync_and_restart();
+}
+
 // Public OTA-in-progress check used by the HK watchdog to inhibit
 // auto-recover (audit F5 — a WiFi cycle during an active upload aborts
 // the transfer and triggers rollback). Single pointer load = atomic on
@@ -382,6 +412,34 @@ bool firmware_update_in_progress()
 {
     return firmwareUpdateSub != NULL;
 }
+
+// Serializes subscription[] slot mutation (bind / remove on loopTask) against
+// broadcasts, which run on whichever task logged or changed state and copy the
+// slot WiFiClient (a shared_ptr) while writing (upstream 03c9a59). Recursive:
+// code under the lock can log, and the log fan-out re-enters SSEBroadcastState
+// on the same task. Lock order is jsonMutex then sseMutex; nothing takes
+// jsonMutex while holding sseMutex.
+#ifndef ESP8266
+#define SSE_LOCK_WAIT_FOREVER portMAX_DELAY
+static SemaphoreHandle_t sseMutex = NULL;
+static inline bool sseLock(TickType_t wait = portMAX_DELAY)
+{
+    return !sseMutex || xSemaphoreTakeRecursive(sseMutex, wait) == pdTRUE;
+}
+static inline void sseUnlock()
+{
+    if (sseMutex)
+        xSemaphoreGiveRecursive(sseMutex);
+}
+#else
+#define SSE_LOCK_WAIT_FOREVER 0xFFFFFFFFu
+static inline bool sseLock(uint32_t wait = 0)
+{
+    (void)wait;
+    return true;
+}
+static inline void sseUnlock() {}
+#endif
 
 // Performance management - removed redundant connection tracking
 #define MIN_REQUEST_INTERVAL_MS 100
@@ -807,6 +865,8 @@ void web_loop()
     if (!web_setup_done)
         return;
 
+    recoverStoppedOTAServices();
+
 #ifndef ESP8266
     if (ratgdo_mdns_register_pending) try_register_ratgdo_mdns();
 #endif
@@ -1057,6 +1117,7 @@ void setup_web()
 #ifndef ESP8266
     // We allocated json as a global block.  We are on dual core CPU.  We need to serialize access to the resource.
     jsonMutex = xSemaphoreCreateMutex();
+    sseMutex = xSemaphoreCreateRecursiveMutex();
 #endif
     last_reported_paired = homekit_is_paired();
 
@@ -2789,6 +2850,14 @@ void handle_setgdo()
 
 void removeSSEsubscription(SSESubscription *s)
 {
+    sseLock();
+    if (s->clientIP == IPAddress(INADDR_NONE))
+    {
+        // Already free: removal is idempotent, do not decrement the count twice.
+        s->pendingRemove = false;
+        sseUnlock();
+        return;
+    }
     if (subscriptionCount > 0)
         subscriptionCount--; // Prevent negative count
     // detach heartbeatTimer: SSE subscription is being torn down — kill the
@@ -2810,6 +2879,8 @@ void removeSSEsubscription(SSESubscription *s)
     s->lastActivity = 0;
     s->consecutiveBufferFull = 0;  // v47
     s->firstBufferFullAt = 0;      // log-audit-003
+    __atomic_store_n(&s->heartbeatDue, false, __ATOMIC_RELEASE);
+    sseUnlock();
 }
 
 // v22: drain SSESubscription entries flagged pendingRemove during a
@@ -3088,8 +3159,10 @@ void SSEheartbeat(SSESubscription *s)
         // alive enough to keep). Only FAILED skips the stamp — that's
         // the real wedge signal where lwIP rejected bytes for delivery.
         // v47: also reset/increment consecutiveBufferFull for sweep 5d.
+        sseLock();
         SseWriteResult r = clientWriteEx(s->client, localBuf);
         accountSseWrite(*s, r);  // #148
+        sseUnlock();
         YIELD();
     }
     else
@@ -3099,6 +3172,20 @@ void SSEheartbeat(SSESubscription *s)
         s->pendingRemove = true;
         YIELD();
     }
+}
+
+// Drain heartbeats flagged by the per-subscription Tickers. loopTask only:
+// called from service_timer_loop() every loop, and from the firmware upload
+// callback because loop() does not run while an upload is in progress.
+void process_sse_heartbeats()
+{
+#ifndef ESP8266
+    for (uint32_t i = 0; i < SSE_MAX_CHANNELS; i++)
+    {
+        if (__atomic_exchange_n(&subscription[i].heartbeatDue, false, __ATOMIC_ACQ_REL))
+            SSEheartbeat(&subscription[i]);
+    }
+#endif
 }
 
 void SSEHandler(uint32_t channel)
@@ -3111,12 +3198,17 @@ void SSEHandler(uint32_t channel)
     }
 
     SSESubscription &s = subscription[channel];
-    s.client = server.client(); // capture SSE server client connection
-    if (s.clientUUID != server.arg(0))
+    // Validate before binding: an unsubscribed request must not replace the
+    // client of a live slot, and an empty id must not match a free slot
+    // (upstream 03c9a59).
+    if (s.clientUUID.length() == 0 || s.clientUUID != server.arg(0))
     {
-        ESP_LOGE(TAG, "Client %s (%s) tries to listen for SSE but not subscribed", s.client.remoteIP().toString().c_str(), server.arg(0).c_str());
+        ESP_LOGE(TAG, "Client %s (%s) tries to listen for SSE but not subscribed", server.client().remoteIP().toString().c_str(), server.arg(0).c_str());
         return handle_notfound();
     }
+    sseLock();
+    s.client = server.client(); // capture SSE server client connection
+    sseUnlock();
     s.client.setNoDelay(true);
     s.client.setTimeout(CLIENT_WRITE_TIMEOUT);       // default is 5000ms which is way too long (Watchdog will fire)
     // v24: setTimeout() in Arduino-ESP32 only bounds READS, not WRITES
@@ -3190,7 +3282,9 @@ void SSEHandler(uint32_t channel)
                                                                       },
                                                                       0); // zero micro seconds (run asap)
 #else
-                                       SSEheartbeat(&s);
+                                       // esp_timer task: only flag it. process_sse_heartbeats()
+                                       // sends it from loopTask.
+                                       __atomic_store_n(&s.heartbeatDue, true, __ATOMIC_RELEASE);
                                        return;
 #endif
                                    });
@@ -3277,6 +3371,15 @@ void handle_subscribe()
             logViewer = true;
         else if (server.argName(i).equals("heartbeat"))
             heartbeatIntervalArgIdx = i;
+    }
+
+    // 3a. an id is required. An empty one would match a free slot (empty
+    //     UUID) in step 7 and bind a slot that SSEHandler then refuses.
+    if (id < 0 || server.arg(id).length() == 0)
+    {
+        ESP_LOGE(TAG, "Sending %s, for: %s as id missing", response400missing, server.uri().c_str());
+        server.send_P(400, type_txt, response400missing);
+        return;
     }
 
     // v39: log-stream subscribe checks the recent-auth IP allowlist
@@ -3457,6 +3560,8 @@ void handle_subscribe()
     }
 
     // 10. commit slot fields (F7: explicit reset of v27 lifecycle fields).
+    sseLock();
+    subscription[channel].heartbeatDue = false;
     subscription[channel].clientIP = clientIP;
     subscription[channel].client = client;
     subscription[channel].heartbeatTimer = Ticker();
@@ -3470,6 +3575,7 @@ void handle_subscribe()
     subscription[channel].lastActivity = (uint32_t)_millis();
     subscription[channel].consecutiveBufferFull = 0;  // v47
     subscription[channel].firstBufferFullAt = 0;      // log-audit-003
+    sseUnlock();
 
     // 11. counter bumped only AFTER all rejection paths exhausted.
     if (!foundExisting)
@@ -3649,6 +3755,13 @@ void SSEBroadcastState(const char *data, BroadcastType type)
     const size_t wbSize = sizeof(wb);
 #endif
 
+    // Log broadcasts come from whichever task logged and must never make a
+    // logger wait: if a slot is being bound/removed or another broadcast is
+    // mid-write, skip this line for the web log viewers (it is still in the
+    // ring and in syslog). State broadcasts wait their turn.
+    if (!sseLock(type == LOG_MESSAGE ? 0 : SSE_LOCK_WAIT_FOREVER))
+        return;
+
     for (uint32_t i = 0; i < SSE_MAX_CHANNELS; i++)
     {
         YIELD(); // yield between each SSE client
@@ -3694,6 +3807,7 @@ void SSEBroadcastState(const char *data, BroadcastType type)
             }
         }
     }
+    sseUnlock();
     YIELD();
 }
 
@@ -3756,7 +3870,10 @@ void handle_firmware_upload()
     HTTPUpload &upload = server.upload();
     static bool verify = false;
     static size_t size = 0;
-    static const char *md5 = NULL;
+
+    // loop() does not run until the upload ends, so drain SSE heartbeats here.
+    if (upload.status == UPLOAD_FILE_WRITE)
+        process_sse_heartbeats();
 
     if (upload.status == UPLOAD_FILE_START)
     {
@@ -3775,12 +3892,17 @@ void handle_firmware_upload()
         ESP_LOGI(TAG, "Update: %s", upload.filename.c_str());
         verify = !strcmp(server.arg("action").c_str(), "verify");
         size = atoi(server.arg("size").c_str());
-        md5 = server.arg("md5").c_str();
 
         // We are updating.  If size and MD5 provided, save them
         firmwareSize = size;
-        if (strlen(md5) > 0)
-            strlcpy(firmwareMD5, md5, sizeof(firmwareMD5));
+        // arg() returns a temporary String on ESP32; keeping its c_str() past
+        // the statement was a use-after-free (upstream c2aacd6). Copy it now.
+        {
+            const String md5Arg = server.arg("md5");
+            if (md5Arg.length() > 0)
+                strlcpy(firmwareMD5, md5Arg.c_str(), sizeof(firmwareMD5));
+        }
+        otaUploadActive = true;
 
         uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
         ESP_LOGI(TAG, "Available space for upload: %lu", maxSketchSpace);
@@ -3796,12 +3918,20 @@ void handle_firmware_upload()
             // Failure is detected on first call to Update.write() where it will set UPDATE_ERROR_SPACE.
             // This is passed back to the client with a http 400 error and the string "Not Enough Space"
         }
+        else if (!verify && otaServicesStopped)
+        {
+            // A second upload before the recovery restart (for example a retry
+            // inside the 30 s grace period). Services are already down; deleting
+            // the HomeSpan poll task a second time would use a dead handle.
+            ESP_LOGI(TAG, "HomeKit and GDO communications already shut down by an earlier upload");
+        }
         else if (!verify)
         {
             // Close services so we don't have to handle network traffic during update
             // Only if not verifying as either will have been shutdown on immediately prior upload, or we
             // just want to verify without disrupting operation of the HomeKit service.
             ESP_LOGI(TAG, "Shutdown HomeKit and GDO communications");
+            otaServicesStopped = true;
 
             // Service loop has things like reboot after X days, homekit notifications, etc. that we don't want during OTA
             suspend_service_loop = true;
@@ -3815,8 +3945,12 @@ void handle_firmware_upload()
             homekit_setup_done = false;
             arduino_homekit_close();
 #else
-            // Shutdown HomeSpan server
+            // Shutdown HomeSpan server. Hold sseMutex across the delete: that
+            // task can be inside a log broadcast holding it, and a task deleted
+            // while holding the mutex would leave loopTask blocked forever.
+            sseLock();
             vTaskDelete(homeSpan.getAutoPollTask());
+            sseUnlock();
 #endif
         }
 
@@ -3869,7 +4003,9 @@ void handle_firmware_upload()
                     // v47: also reset/increment consecutiveBufferFull for sweep 5d.
                     // (OTA slot is exempted from the sweep 5d reap, but the
                     // counter is still tracked for visibility / consistency.)
+                    sseLock();
                     SseWriteResult r = clientWriteEx(firmwareUpdateSub->client, loopTaskScratchBuf512);
+                    sseUnlock();
                     if (r == SseWriteResult::OK)
                     {
                         firmwareUpdateSub->lastActivity = (uint32_t)_millis();
@@ -3921,5 +4057,20 @@ void handle_firmware_upload()
             Update.end();
         ESP_LOGI(TAG, "%s was aborted", verify ? "Verify" : "Update");
         firmwareUpdateSub = NULL;
+    }
+
+    if (upload.status == UPLOAD_FILE_END || upload.status == UPLOAD_FILE_ABORTED)
+    {
+        otaUploadActive = false;
+        if (_authenticatedUpdate && otaServicesStopped)
+        {
+            // Services are down. Restart soon after a failure (the old firmware
+            // is still in place), or after a grace period on success in case the
+            // browser never sends its reboot request.
+            const bool failed = upload.status == UPLOAD_FILE_ABORTED || _updaterError.length();
+            otaRecoveryStart = _millis();
+            otaRecoveryDelay = failed ? OTA_FAILURE_RESTART_MS : OTA_STAGED_RESTART_MS;
+            otaRecoveryPending = true;
+        }
     }
 }
