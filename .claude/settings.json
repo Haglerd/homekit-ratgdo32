@@ -9,15 +9,7 @@
       "Bash(gh api *)",
       "Bash(gh issue list *)",
       "Bash(gh issue view *)",
-      "Bash(./tools/pi-ssh.sh *)",
-      "Bash(ls /c/Users/<user>/.platformio/*)",
-      "Bash(ls C:/Users/<user>/.platformio/*)",
-      "Bash(curl -s http://<ratgdo-ip>/*)",
-      "Bash(curl -s --max-time * http://<ratgdo-ip>/*)",
-      "Bash(/c/Users/<user>/AppData/Roaming/Python/Python310/Scripts/pio.exe *)",
-      "Bash(/c/Users/<user>/AppData/Roaming/Python/Python310/Scripts/platformio.exe *)",
-      "Bash(C:/Users/<user>/AppData/Roaming/Python/Python310/Scripts/pio.exe *)",
-      "Bash(C:/Users/<user>/AppData/Roaming/Python/Python310/Scripts/platformio.exe *)"
+      "Bash(./tools/pi-ssh.sh *)"
     ],
     "deny": [
       "Bash(rm -rf *)",

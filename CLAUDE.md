@@ -30,6 +30,7 @@ The device's "Update from GitHub" button (`src/www/functions.js` ~1071-1268) doe
 - **`esp_timer` task ≠ `loopTask`** — functions reachable from TTC timer callbacks must not assume single-threaded loopTask state. The `clear_force_close_state` invariant was broken by exactly this.
 - **Time math uses unsigned types.** `(int32_t)(now - past)` regresses after 25 days of uptime.
 - **Force-close / auto-close state machine** is the #1 bug source. Touching it requires a state diagram and reasoned transition coverage.
+- **No private details in tracked files.** Hosts, logins, key names, LAN/Tailscale addresses, home-folder paths and email addresses go in the gitignored `.claude/pi.local` (`PI_SSH`, `PI_KEY`, `RATGDO_URL`), never in a committed file, commit message, issue or PR. `tools/check-private-details.sh` runs in CI and fails the build if one appears.
 - **Fork-only PRs**: `gh pr create --repo Haglerd/homekit-ratgdo32`. The CLI has misfired against upstream multiple times — explicit `--repo` every time.
 
 ## Build tools — pio.exe location

@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: No private details in tracked files
+        run: bash tools/check-private-details.sh
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
