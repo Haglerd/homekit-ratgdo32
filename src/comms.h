@@ -92,6 +92,8 @@ extern uint32_t is_ttc_active();
 extern uint32_t id_code;
 extern uint32_t rolling_code;
 extern uint32_t doorControlType;
+// True while the door is Stopped and it stopped on its way up (defined in homekit.cpp).
+extern volatile bool doorStoppedWhileOpening;
 extern GarageDoorCurrentState doorState;
 extern bool comms_setup_done;
 extern bool comms_status_done;
