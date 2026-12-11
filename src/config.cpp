@@ -405,6 +405,9 @@ bool helperForceCloseHomeKit(const std::string &key, const char *value, configSe
 // without a reboot. Mirrors the auto-close cache-refresh pattern
 // (v22 / v31), but writes a single scalar so it stays a single
 // __atomic_store_n.
+// Also registered for forceCloseHoldMsSingle (single-hold mechanic's total
+// hold duration): same cache refresh, comms.cpp picks the active value
+// based on the cached single-hold flag.
 bool helperForceCloseHoldMs(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -421,18 +424,6 @@ bool helperForceCloseSingleHold(const std::string &key, const char *value, confi
 {
     userConfig->set(key, value);
     comms_refresh_force_close_single_hold();
-    return true;
-}
-
-// HK-FC: forceCloseHoldMsSingle (single-hold mechanic's total hold duration).
-// Distinct from forceCloseHoldMs (2-attempt per-press hold) so flipping the
-// mechanic checkbox doesn't invalidate the user's per-mechanic timing.
-// Reuses comms_refresh_force_close_hold_ms — same cache (single source of
-// truth in comms.cpp picks the active value based on cached single-hold flag).
-bool helperForceCloseHoldMsSingle(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    comms_refresh_force_close_hold_ms();
     return true;
 }
 #endif // ESP32
@@ -571,7 +562,7 @@ userSettings::userSettings()
         {cfg_forceCloseSingleHold,    {false, false, false,  helperForceCloseSingleHold}},
         // Single-hold total continuous hold duration. Different default
         // from 2-attempt because the mechanics need different timings.
-        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMsSingle}},
+        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMs}},
 #endif
     };
     IRAM_END(TAG);
