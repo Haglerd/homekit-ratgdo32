@@ -5,7 +5,7 @@ description: Pull / tail the ratgdo syslog from the Pi. Use when verifying firmw
 
 # Pi syslog access
 
-ratgdo forwards syslog over UDP 5140 to the Pi at `the Pi`. Logs persist at:
+ratgdo forwards syslog over UDP 5140 to the Pi (host in the gitignored `.claude/pi.local`). Logs persist at:
 - `/var/log/ratgdo.log` (current day)
 - `/var/log/ratgdo.log.1` (yesterday)
 - `/var/log/ratgdo.log.2.gz` and earlier (compressed archive)

@@ -62,4 +62,4 @@ Note: this git-bash (Bash tool) is stripped — no `curl`/`ls`/`grep`/`tail` cor
 
 ## Pi log access
 
-ratgdo syslog forwards to `the Pi` (UDP 5140), files at `/var/log/ratgdo.log` + `.1` + `.2.gz`. World-readable. `./tools/pi-ssh.sh 'cat /var/log/ratgdo.log'` for live tail.
+ratgdo syslog forwards to the Pi (host in the gitignored `.claude/pi.local`) (UDP 5140), files at `/var/log/ratgdo.log` + `.1` + `.2.gz`. World-readable. `./tools/pi-ssh.sh 'cat /var/log/ratgdo.log'` for live tail.

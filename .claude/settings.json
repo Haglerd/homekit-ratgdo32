@@ -9,7 +9,7 @@
       "Bash(gh api *)",
       "Bash(gh issue list *)",
       "Bash(gh issue view *)",
-      "Bash(ssh the Pi *)",
+      "Bash(./tools/pi-ssh.sh *)",
       "Bash(ls /c/Users/<user>/.platformio/*)",
       "Bash(ls C:/Users/<user>/.platformio/*)",
       "Bash(curl -s http://<ratgdo-ip>/*)",
