@@ -768,7 +768,15 @@ void setup_comms()
         gpio_pulldown_dis(UART_RX_PIN);
         gpio_pullup_en(UART_RX_PIN);
         Sec1Serial.onReceiveError(receiveErrorHandler);
-        Sec1Serial.setTimeout(10); // 10 ms used for Sec1Serial.readBytes() in transmitSec1()
+        // Echo read in transmitSec1() (upstream 83ac8c8): one 8E1 byte at 1200 baud takes
+        // 9.17 ms on the wire before its echo can arrive, so the old 10 ms readBytes()
+        // usually missed it and the echo was later parsed by comms_loop_sec1() as an
+        // incoming wall-panel byte (manual_recovery() push count + door-key motion for
+        // our own press). Hand bytes over one at a time and wait up to 20 ms.
+        // setRxFIFOFull(1) is already the core default at <= 57600 baud with no
+        // onReceive callback (core 3.3.11); set explicitly so a core change can't undo it.
+        Sec1Serial.setRxFIFOFull(1);
+        Sec1Serial.setTimeout(20); // 20 ms used for Sec1Serial.readBytes() in transmitSec1()
 #else
         Sec1Serial.begin(1200, SWSERIAL_8E1, UART_RX_PIN, UART_TX_PIN, true, 32);
         Sec1Serial.onReceive(receiveHandler);
@@ -995,7 +1003,11 @@ void shutdown_comms()
         sw_serial.end();
     }
 #ifdef ESP32
+    // gpio_reset_pin() leaves the pin as an input with its pull-up enabled. The bus
+    // is inverted (pin HIGH asserts it), so hold TX low instead (upstream 32bb101).
     gpio_reset_pin(UART_TX_PIN);
+    gpio_pullup_dis(UART_TX_PIN);
+    gpio_pulldown_en(UART_TX_PIN);
     gpio_reset_pin(UART_RX_PIN);
 #endif
 #endif
