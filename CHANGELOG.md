@@ -10,6 +10,16 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.103 (2026-12-11) — Four small upstream ports: Sec+1.0 echo read, TX pin held low on crash/restart, log ring exact-fill wrap, numeric version compare
+
+Content ports of four isolated upstream fixes (post-v3.5.5 triage). Force-close / TTC paths were reviewed against the echo change: they never read the echo and only push to the TX queue.
+
+- **Sec+1.0 echo read within its transmit time** (upstream 83ac8c8). One 8E1 byte at 1200 baud takes 9.17 ms, so the 10 ms `readBytes()` in `transmitSec1()` often missed the echo of our own button byte; `comms_loop_sec1()` then parsed it as a wall-panel press (`manual_recovery()` push count and door-key motion for our own command). Timeout is now 20 ms and `setRxFIFOFull(1)` is set explicitly. Behaviour change: a HomeKit-initiated press no longer intermittently trips the door-key motion trigger.
+- **TX pin held low after a crash or comms shutdown** (upstream 32bb101). `gpio_reset_pin()` leaves the pin as an input with its pull-up on, and pin HIGH asserts the inverted bus. `panic_handler()` and `shutdown_comms()` now disable the pull-up and enable the pull-down.
+- **Log ring wraps on an exact fill** (upstream 6aab9bc). `available < len` left `head == sizeof(buffer)` on an exact fill and wrote the null terminator one byte past the ring; now `available <= len`.
+- **Update check compares versions numerically** (upstream be462b4). Text compare sorted `.99` after `.100`.
+- **Files**: `src/comms.cpp`, `src/log.cpp`, `src/www/functions.js`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.102 (2026-11-23) — /status.json without heap-allocated headers (#198)
 
 - **loopTask OOM panic on `/status.json`** (#198, log-audit-20261123-001). A .101 coredump showed `operator new` throwing `bad_alloc` inside `WebServer::sendHeader` <- `send_P` <- `handle_status()` during a sub-sample heap transient (`minFreeEver` 112-192 B per boot). On ESP32, `handle_status()` now `snprintf`s the same response head (Content-Type, Cache-Control, Content-Length, Connection: close) into a 160 B stack buffer and writes the head and body with `sendContent(ptr, len)`. The busiest web handler no longer makes heap allocations on its send path; each request saves 6-10 malloc/free pairs and ~300-500 B of transient heap. The ESP8266 branch is unchanged.
