@@ -137,6 +137,10 @@ SoftwareSerial sw_serial;
 
 #define SECPLUS2_TX_MINIMUM_DELAY 150
 
+// Low 12 bits of every Sec+2.0 ID code we generate (device-class suffix);
+// the high bits are random. Both ID-generation sites must use the same value.
+#define SECPLUS2_DEVICE_CLASS_ID 0x539
+
 #define COMMS_STATUS_TIMEOUT (3 * 1000) // Allow 3 seconds to retrieve initial status
 bool comms_status_done = false;
 static _millis_t comms_status_start = 0;
@@ -730,7 +734,7 @@ void initialize_gdo_codes(uint32_t id)
     else
     {
         ESP_LOGI(TAG, "Generate a new random ID code for Sec+2.0");
-        id_code = (random(0x1, 0xFFF) << 12) | 0x539;
+        id_code = (random(0x1, 0xFFF) << 12) | SECPLUS2_DEVICE_CLASS_ID;
         write_door_int(nvram_id_code, id_code);
         rolling_code = 0;
     }
@@ -859,7 +863,7 @@ void setup_comms()
         if (!id_code || !rolling_code)
         {
             ESP_LOGI(TAG, "generate new id code");
-            id_code = (random(0x1, 0xFFF) << 12) | 0x539;
+            id_code = (random(0x1, 0xFFF) << 12) | SECPLUS2_DEVICE_CLASS_ID;
             write_door_int(nvram_id_code, id_code);
         }
         ESP_LOGI(TAG, "id code %lu (0x%02lX)", id_code, id_code);
