@@ -61,6 +61,9 @@ extern void comms_refresh_force_close_single_hold();
 // Ticker manipulation onto a single task. Audit findings #3, A, G.
 extern void force_close_drain_pending_arm();
 extern void force_close_drain_pending_clear();
+// Cancel a pending force-close retry (see fcRetryPending in comms.cpp). Call
+// at the entry of every user door request, before any early return.
+extern void force_close_retry_cancel(const char *why);
 #if defined(ESP8266) || !defined(USE_GDOLIB)
 extern GarageDoorCurrentState toggle_door(bool bypass_ttc = false);
 #endif
