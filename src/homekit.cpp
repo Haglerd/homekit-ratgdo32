@@ -1752,6 +1752,12 @@ bool enable_service_homekit_room_occupancy(bool enable)
             new SpanAccessory(HOMEKIT_AID_ROOM_OCCUPANCY);
             new DEV_Info("Room Occupancy");
             roomOccupancy = new DEV_Occupancy();
+            // Enabled from the settings page: publish it now, as the light
+            // and laser enables do, or HomeKit does not see it until a
+            // reboot. Not at boot, where setup_homekit() is still building
+            // the accessory tree and HomeSpan publishes it when polling starts.
+            if (homeSpan.getAutoPollTask())
+                homeSpan.updateDatabase();
             return true;
         }
     }
