@@ -10,6 +10,13 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.105 (2026-12-11) — Login requires the configured username; late Sec+1.0 echo of our own press ignored
+
+- **Login now requires the configured username.** Digest login accepted any username with the correct password. **Heads-up:** a browser or script that has been sending a different username (or different case) gets 401 until it uses the configured one, shown as `userName` in `/status.json`. Avoid `\\` and `"` in usernames.
+- **Late echo of our own Sec+1.0 button byte is dropped.** On .103 an app-initiated press still logged `Push count 1`: when the echo misses the 20 ms read in `transmitSec1()` it arrives afterwards and was parsed as a wall-panel press (5-presses Wi-Fi recovery counter, door-key motion). After a lost echo the parser drops one identical byte within 250 ms and logs `SEC1 RX late echo of our own 0x.. ignored`. Transmit side and force-close are unchanged. The cause is inferred; the new log line will confirm it.
+- **Not run on hardware before release.** Builds for all three ESP32 envs; independently reviewed.
+- **Files**: `src/web.cpp`, `src/comms.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.104 (2026-12-11) — Web login bypass fix; OTA failure recovery; SSE heartbeats off the timer task; logger lock fixes; optional reverse-on-stop (off)
 
 - **SECURITY: web password could be bypassed.** With a password set, any request carrying an `Authorization` header that was neither Basic nor Digest (for example `Authorization: x`) passed every password check, including settings, door control and firmware upload. `ratgdoAuthenticate()` returned the password for every auth mode and Arduino-ESP32 core <= 3.3.11 treats that as success for unrecognized schemes (same class as CVE-2026-137179). It now refuses everything except Digest. Present in all earlier fork releases.
