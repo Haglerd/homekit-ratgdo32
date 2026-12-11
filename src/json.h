@@ -225,9 +225,10 @@ inline char *add_bool(char *s, const char *end, const char *k, bool v)
         }                              \
     }
 
+// One pass to the terminator; the old form called strlen() on every iteration.
 #define JSON_REMOVE_NL(s)                        \
-    for (unsigned int i = 0; i < strlen(s); i++) \
+    for (char *nl_p = (s); *nl_p; nl_p++)        \
     {                                            \
-        if (s[i] == '\n')                        \
-            s[i] = ' ';                          \
+        if (*nl_p == '\n')                      \
+            *nl_p = ' ';                         \
     }

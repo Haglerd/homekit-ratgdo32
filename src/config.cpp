@@ -405,6 +405,9 @@ bool helperForceCloseHomeKit(const std::string &key, const char *value, configSe
 // without a reboot. Mirrors the auto-close cache-refresh pattern
 // (v22 / v31), but writes a single scalar so it stays a single
 // __atomic_store_n.
+// Also registered for forceCloseHoldMsSingle (single-hold mechanic's total
+// hold duration): same cache refresh, comms.cpp picks the active value
+// based on the cached single-hold flag.
 bool helperForceCloseHoldMs(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -421,18 +424,6 @@ bool helperForceCloseSingleHold(const std::string &key, const char *value, confi
 {
     userConfig->set(key, value);
     comms_refresh_force_close_single_hold();
-    return true;
-}
-
-// HK-FC: forceCloseHoldMsSingle (single-hold mechanic's total hold duration).
-// Distinct from forceCloseHoldMs (2-attempt per-press hold) so flipping the
-// mechanic checkbox doesn't invalidate the user's per-mechanic timing.
-// Reuses comms_refresh_force_close_hold_ms — same cache (single source of
-// truth in comms.cpp picks the active value based on cached single-hold flag).
-bool helperForceCloseHoldMsSingle(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    comms_refresh_force_close_hold_ms();
     return true;
 }
 #endif // ESP32
@@ -571,7 +562,7 @@ userSettings::userSettings()
         {cfg_forceCloseSingleHold,    {false, false, false,  helperForceCloseSingleHold}},
         // Single-hold total continuous hold duration. Different default
         // from 2-attempt because the mechanics need different timings.
-        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMsSingle}},
+        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMs}},
 #endif
     };
     IRAM_END(TAG);
@@ -743,9 +734,9 @@ void userSettings::save()
 void userSettings::load()
 {
     nvs_stats_t nvs_stats;
-    nvs_get_stats(NULL, &nvs_stats);
-    ESP_LOGI(TAG, "NVRAM Used Entries: (%lu), Free Entries: (%lu), Total Entries: (%lu), Namespace Count: (%lu)",
-             nvs_stats.used_entries, nvs_stats.free_entries, nvs_stats.total_entries, nvs_stats.namespace_count);
+    if (nvs_get_stats(NULL, &nvs_stats) == ESP_OK)
+        ESP_LOGI(TAG, "NVRAM Used Entries: (%lu), Free Entries: (%lu), Total Entries: (%lu), Namespace Count: (%lu)",
+                 nvs_stats.used_entries, nvs_stats.free_entries, nvs_stats.total_entries, nvs_stats.namespace_count);
     ESP_LOGI(TAG, "Read user configuration from NVRAM");
     for (auto &it : settings)
     {
@@ -1008,25 +999,18 @@ nvRamClass::nvRamClass()
     }
 }
 
-void nvRamClass::checkStats()
-{
-    nvs_stats_t nvs_stats;
-    if (esp_err_t err = nvs_get_stats(NULL, &nvs_stats) == ESP_OK)
-    {
-        ESP_LOGI(TAG, "NVRAM Stats... UsedEntries = (%lu), FreeEntries = (%lu), TotalEntries = (%lu), Count = (%lu)\n",
-                 nvs_stats.used_entries, nvs_stats.free_entries, nvs_stats.total_entries, nvs_stats.namespace_count);
-    }
-    else
-    {
-        ESP_LOGE(TAG, "Error return from nvs_get_stats: %d", err);
-    }
-}
-
-int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
+// NVS keys are limited to NVS_KEY_NAME_MAX_SIZE including the null terminator.
+static std::string truncateKey(const std::string &constKey)
 {
     std::string key = constKey;
     if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
         key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    return key;
+}
+
+int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
+{
+    std::string key = truncateKey(constKey);
 
     int32_t value = dflt;
     esp_err_t err = nvs_get_i32(nvHandle, key.c_str(), &value);
@@ -1039,9 +1023,7 @@ int32_t nvRamClass::read(const std::string &constKey, const int32_t dflt)
 
 std::string nvRamClass::read(const std::string &constKey, const char *dflt)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     std::string value(dflt);
     size_t len;
@@ -1049,6 +1031,13 @@ std::string nvRamClass::read(const std::string &constKey, const char *dflt)
     if (err == ESP_OK)
     {
         char *buf = static_cast<char *>(malloc(len));
+        if (!buf)
+        {
+            // Low heap: keep the caller's default rather than build a string
+            // from NULL. Reuses the existing format string to save flash.
+            ESP_LOGE(TAG, "NVRAM get error for: %s (%s)", key.c_str(), esp_err_to_name(ESP_ERR_NO_MEM));
+            return value;
+        }
         if (nvs_get_str(nvHandle, key.c_str(), buf, &len) == ESP_OK)
         {
             value = buf;
@@ -1064,9 +1053,7 @@ std::string nvRamClass::read(const std::string &constKey, const char *dflt)
 
 bool nvRamClass::write(const std::string &constKey, const int32_t value, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_i32(nvHandle, key.c_str(), value);
     if (err != ESP_OK)
@@ -1083,9 +1070,7 @@ bool nvRamClass::write(const std::string &constKey, const int32_t value, bool co
 
 bool nvRamClass::readBlob(const std::string &constKey, void *value, size_t size)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_get_blob(nvHandle, key.c_str(), value, &size);
     if (err != ESP_OK)
@@ -1098,9 +1083,7 @@ bool nvRamClass::readBlob(const std::string &constKey, void *value, size_t size)
 
 bool nvRamClass::writeBlob(const std::string &constKey, const void *value, size_t size, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_blob(nvHandle, key.c_str(), value, size);
     if (err != ESP_OK)
@@ -1117,9 +1100,7 @@ bool nvRamClass::writeBlob(const std::string &constKey, const void *value, size_
 
 bool nvRamClass::write(const std::string &constKey, const char *value, bool commit)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_set_str(nvHandle, key.c_str(), value);
     if (err != ESP_OK)
@@ -1136,9 +1117,7 @@ bool nvRamClass::write(const std::string &constKey, const char *value, bool comm
 
 bool nvRamClass::erase(const std::string &constKey)
 {
-    std::string key = constKey;
-    if (key.length() >= NVS_KEY_NAME_MAX_SIZE)
-        key.resize(NVS_KEY_NAME_MAX_SIZE - 1); // allow for null terminator
+    std::string key = truncateKey(constKey);
 
     esp_err_t err = nvs_erase_key(nvHandle, key.c_str());
     if (err != ESP_OK)

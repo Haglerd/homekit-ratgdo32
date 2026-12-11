@@ -99,6 +99,17 @@ void setup_vehicle()
     vehicle_setup_done = true;
 }
 
+// Arriving/Departing motion has timed out: clear the flag, revert status to
+// Parked/Away and tell HomeKit.
+static void clearVehicleMotion(bool &motionFlag, void (*notify)(bool))
+{
+    motionFlag = false;
+    strlcpy(vehicleStatus, vehicleDetected ? "Parked" : "Away", sizeof(vehicleStatus));
+    vehicleStatusChange = true;
+    ESP_LOGI(TAG, "Vehicle %s at %s", vehicleStatus, timeString());
+    notify(false);
+}
+
 void vehicle_loop()
 {
     if (!vehicle_setup_done)
@@ -185,22 +196,10 @@ void vehicle_loop()
     _millis_t current_millis = _millis();
     // Vehicle Arriving Clear Timer
     if (vehicleArriving && (current_millis - vehicle_motion_timer) > MOTION_TIMER_DURATION)
-    {
-        vehicleArriving = false;
-        strlcpy(vehicleStatus, vehicleDetected ? "Parked" : "Away", sizeof(vehicleStatus));
-        vehicleStatusChange = true;
-        ESP_LOGI(TAG, "Vehicle %s at %s", vehicleStatus, timeString());
-        notify_homekit_vehicle_arriving(false);
-    }
+        clearVehicleMotion(vehicleArriving, notify_homekit_vehicle_arriving);
     // Vehicle Departing Clear Timer
     if (vehicleDeparting && (current_millis - vehicle_motion_timer) > MOTION_TIMER_DURATION)
-    {
-        vehicleDeparting = false;
-        strlcpy(vehicleStatus, vehicleDetected ? "Parked" : "Away", sizeof(vehicleStatus));
-        vehicleStatusChange = true;
-        ESP_LOGI(TAG, "Vehicle %s at %s", vehicleStatus, timeString());
-        notify_homekit_vehicle_departing(false);
-    }
+        clearVehicleMotion(vehicleDeparting, notify_homekit_vehicle_departing);
 }
 
 void setArriveDepart(bool vehiclePresent)

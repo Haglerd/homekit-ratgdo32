@@ -1330,49 +1330,56 @@ static const char *deferredReasonString(HomekitDeferredReason r)
     }
 }
 
-void homekit_request_reconnect(HomekitDeferredReason reason)
+// Shared request/drain bodies for the { reason, flag } pairs above.
+// Request: write the reason FIRST, then release-store the flag.
+static inline void deferred_request(volatile HomekitDeferredReason *reasonVar, volatile bool *flag,
+                                    HomekitDeferredReason reason)
 {
-    reconnectHKReason = reason;
-    __atomic_store_n(&reconnectHKRequested, true, __ATOMIC_RELEASE);
-}
-
-void homekit_request_refresh_mdns(HomekitDeferredReason reason)
-{
-    refreshMdnsReason = reason;
-    __atomic_store_n(&refreshMdnsRequested, true, __ATOMIC_RELEASE);
-}
-
-void homekit_request_dump_state(HomekitDeferredReason reason)
-{
-    dumpStateReason = reason;
-    __atomic_store_n(&dumpStateRequested, true, __ATOMIC_RELEASE);
+    *reasonVar = reason;
+    __atomic_store_n(flag, true, __ATOMIC_RELEASE);
 }
 
 // Drains run on loopTask via service_timer_loop. Acquire-load of the
 // flag pairs with the request-side release-store so the reason read
-// is never stale relative to the flag.
+// is never stale relative to the flag. The flag is cleared before the
+// action runs.
+static inline void deferred_drain(volatile HomekitDeferredReason *reasonVar, volatile bool *flag,
+                                  void (*action)(const char *reason))
+{
+    if (!__atomic_load_n(flag, __ATOMIC_ACQUIRE)) return;
+    HomekitDeferredReason r = *reasonVar;
+    __atomic_store_n(flag, false, __ATOMIC_RELEASE);
+    action(deferredReasonString(r));
+}
+
+void homekit_request_reconnect(HomekitDeferredReason reason)
+{
+    deferred_request(&reconnectHKReason, &reconnectHKRequested, reason);
+}
+
+void homekit_request_refresh_mdns(HomekitDeferredReason reason)
+{
+    deferred_request(&refreshMdnsReason, &refreshMdnsRequested, reason);
+}
+
+void homekit_request_dump_state(HomekitDeferredReason reason)
+{
+    deferred_request(&dumpStateReason, &dumpStateRequested, reason);
+}
+
 void homekit_drain_pending_reconnect()
 {
-    if (!__atomic_load_n(&reconnectHKRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = reconnectHKReason;
-    __atomic_store_n(&reconnectHKRequested, false, __ATOMIC_RELEASE);
-    homekit_force_reconnect(deferredReasonString(r));
+    deferred_drain(&reconnectHKReason, &reconnectHKRequested, homekit_force_reconnect);
 }
 
 void homekit_drain_pending_mdns_refresh()
 {
-    if (!__atomic_load_n(&refreshMdnsRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = refreshMdnsReason;
-    __atomic_store_n(&refreshMdnsRequested, false, __ATOMIC_RELEASE);
-    homekit_refresh_mdns(deferredReasonString(r));
+    deferred_drain(&refreshMdnsReason, &refreshMdnsRequested, homekit_refresh_mdns);
 }
 
 void homekit_drain_pending_state_dump()
 {
-    if (!__atomic_load_n(&dumpStateRequested, __ATOMIC_ACQUIRE)) return;
-    HomekitDeferredReason r = dumpStateReason;
-    __atomic_store_n(&dumpStateRequested, false, __ATOMIC_RELEASE);
-    homekit_dump_state(deferredReasonString(r));
+    deferred_drain(&dumpStateReason, &dumpStateRequested, homekit_dump_state);
 }
 
 // User-triggered "Reconnect HomeKit" recovery — invoked from the
@@ -1558,7 +1565,11 @@ void printLogInfo(const char *buf)
     ratgdoLogger->printMessageLog(Serial);
 }
 
-void setLogLevel(const char *buf)
+// Parse the numeric argument of a HomeSpan CLI command. Scans the whole
+// buffer and returns the LAST run of digits (0 if none); a '-' is skipped,
+// so the result is never negative. const_cast is only for strtol's endptr
+// type; the buffer is never written.
+static long cli_int_arg(const char *buf)
 {
     long value = 0;
     char *p = const_cast<char *>(buf);
@@ -1573,6 +1584,12 @@ void setLogLevel(const char *buf)
             p++;
         }
     }
+    return value;
+}
+
+void setLogLevel(const char *buf)
+{
+    long value = cli_int_arg(buf);
     if (value >= 0 && value <= 5)
     {
         Serial.printf("Set log level to %d\n", value);
@@ -1594,19 +1611,7 @@ void enableImprov(const char *buf)
 #ifdef USE_GDOLIB
 void testMoveDoor(const char *buf)
 {
-    long value = 0;
-    char *p = const_cast<char *>(buf);
-    while (*p)
-    {
-        if (isdigit(*p))
-        {
-            value = strtol(p, &p, 10);
-        }
-        else
-        {
-            p++;
-        }
-    }
+    long value = cli_int_arg(buf);
     if (value >= 0 && value <= 100)
     {
         // v40 (audit W22): `%\n` is an invalid printf conversion specification
@@ -1747,6 +1752,12 @@ bool enable_service_homekit_room_occupancy(bool enable)
             new SpanAccessory(HOMEKIT_AID_ROOM_OCCUPANCY);
             new DEV_Info("Room Occupancy");
             roomOccupancy = new DEV_Occupancy();
+            // Enabled from the settings page: publish it now, as the light
+            // and laser enables do, or HomeKit does not see it until a
+            // reboot. Not at boot, where setup_homekit() is still building
+            // the accessory tree and HomeSpan publishes it when polling starts.
+            if (homeSpan.getAutoPollTask())
+                homeSpan.updateDatabase();
             return true;
         }
     }
@@ -1887,6 +1898,11 @@ bool enable_service_homekit_force_close(int mode)
     return false;
 }
 
+// HomeKit pairing code. The QR payload and HomeSpan's accepted code must
+// match, so both forms live here together; change them as a pair.
+#define HOMEKIT_PAIRING_CODE "25102023"
+#define HOMEKIT_PAIRING_CODE_INT ((uint32_t)25102023)
+
 /****************************************************************************
  * Setup HomeKit, HomeSpan version.
  */
@@ -1921,10 +1937,10 @@ void setup_homekit()
     toBase62(setupID, sizeof(setupID), uid); // always includes leading zeros
     ESP_LOGI(TAG, "HomeKit pairing QR Code ID: %s", &setupID[1]);
     HapQR qrCode;
-    strlcpy(qrPayload, qrCode.get((uint32_t)25102023, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
+    strlcpy(qrPayload, qrCode.get(HOMEKIT_PAIRING_CODE_INT, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
     ESP_LOGI(TAG, "HomeKit QR setup payload: %s", qrPayload);
     homeSpan.setQRID(&setupID[1]);
-    homeSpan.setPairingCode("25102023"); // On Oct 25, 2023, Chamberlain announced they were disabling API
+    homeSpan.setPairingCode(HOMEKIT_PAIRING_CODE); // On Oct 25, 2023, Chamberlain announced they were disabling API
                                          // access for "unauthorized" third parties.
     homeSpan.setWifiBegin(wifiBegin);
     homeSpan.setConnectionCallback(connectionCallback);
@@ -2246,8 +2262,6 @@ static bool hk_target_is_redundant(uint8_t requestedTarget, const char *tag)
     }
     return true;
 }
-
-volatile bool doorStoppedWhileOpening = false;
 
 boolean DEV_GarageDoor::update()
 {

@@ -3928,7 +3928,11 @@ void handle_firmware_upload()
         }
         otaUploadActive = true;
 
-        uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+        // Reserve one 4 KB flash sector, then round down to a whole sector.
+        static constexpr uint32_t otaSectorSize = 0x1000;
+        static constexpr uint32_t otaSectorMask = ~(otaSectorSize - 1);
+        static_assert(otaSectorMask == 0xFFFFF000, "OTA sector mask changed");
+        uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - otaSectorSize) & otaSectorMask;
         ESP_LOGI(TAG, "Available space for upload: %lu", maxSketchSpace);
         ESP_LOGI(TAG, "Firmware size: %s", (firmwareSize > 0) ? std::to_string(firmwareSize).c_str() : "Unknown");
         ESP_LOGI(TAG, "Flash chip speed %d MHz", ESP.getFlashChipSpeed() / 1000000);

@@ -137,8 +137,16 @@ SoftwareSerial sw_serial;
 
 #define SECPLUS2_TX_MINIMUM_DELAY 150
 
+// Low 12 bits of every Sec+2.0 ID code we generate (device-class suffix);
+// the high bits are random. Both ID-generation sites must use the same value.
+#define SECPLUS2_DEVICE_CLASS_ID 0x539
+
+// time(NULL) below this (Sep 2001) means SNTP has not set the clock yet.
+#define NTP_EPOCH_MIN 1000000000
+
 #define COMMS_STATUS_TIMEOUT (3 * 1000) // Allow 3 seconds to retrieve initial status
 bool comms_status_done = false;
+volatile bool doorStoppedWhileOpening = false;
 static _millis_t comms_status_start = 0;
 static _millis_t tx_minimum_delay = SECPLUS2_TX_MINIMUM_DELAY;
 uint32_t doorControlType = 0;
@@ -199,6 +207,10 @@ static volatile bool autoCloseRescheduleRequested = false;
 // Defaults match userSettings constructor defaults so reads before the
 // first refresh are safe.
 static volatile uint32_t cachedAutoCloseMinutes      = 0;
+// Hold time the auto-close force-close uses: the configured hold for the
+// active press mechanic. Cached because checkAutoClose runs on the esp_timer
+// task and must not read userConfig. Default matches the old fixed value.
+static volatile uint32_t cachedAutoCloseHoldMs       = 3500;
 static volatile bool     cachedAutoCloseIgnoreWindow = false;
 // v43 (audit W27): defaults pulled from config.h so the four sites that
 // hard-code 1320/360 (config.cpp defaults table, this cache, and the
@@ -219,6 +231,12 @@ void comms_refresh_auto_close_config()
     // RELAXED on the first four because the RELEASE on the LAST store
     // (cachedAutoCloseEnabled) orders all earlier writes; readers do
     // the matching ACQUIRE on cachedAutoCloseEnabled first.
+#ifndef ESP8266
+    __atomic_store_n(&cachedAutoCloseHoldMs,
+                     userConfig->getForceCloseSingleHold() ? userConfig->getForceCloseHoldMsSingle()
+                                                           : userConfig->getForceCloseHoldMs(),
+                     __ATOMIC_RELAXED);
+#endif
     __atomic_store_n(&cachedAutoCloseMinutes,      userConfig->getAutoCloseMinutes(),      __ATOMIC_RELAXED);
     __atomic_store_n(&cachedAutoCloseIgnoreWindow, userConfig->getAutoCloseIgnoreWindow(), __ATOMIC_RELAXED);
     __atomic_store_n(&cachedAutoCloseStartMinutes, userConfig->getAutoCloseStartMinutes(), __ATOMIC_RELAXED);
@@ -730,7 +748,7 @@ void initialize_gdo_codes(uint32_t id)
     else
     {
         ESP_LOGI(TAG, "Generate a new random ID code for Sec+2.0");
-        id_code = (random(0x1, 0xFFF) << 12) | 0x539;
+        id_code = (random(0x1, 0xFFF) << 12) | SECPLUS2_DEVICE_CLASS_ID;
         write_door_int(nvram_id_code, id_code);
         rolling_code = 0;
     }
@@ -859,7 +877,7 @@ void setup_comms()
         if (!id_code || !rolling_code)
         {
             ESP_LOGI(TAG, "generate new id code");
-            id_code = (random(0x1, 0xFFF) << 12) | 0x539;
+            id_code = (random(0x1, 0xFFF) << 12) | SECPLUS2_DEVICE_CLASS_ID;
             write_door_int(nvram_id_code, id_code);
         }
         ESP_LOGI(TAG, "id code %lu (0x%02lX)", id_code, id_code);
@@ -3846,7 +3864,7 @@ void door_command_force_close(uint32_t hold_ms)
 static bool autoCloseInWindow(uint32_t *outNowMOD)
 {
     time_t now = time(NULL);
-    if (now < 1000000000) {
+    if (now < NTP_EPOCH_MIN) {
         if (outNowMOD) *outNowMOD = 0;
         return false;
     }
@@ -3963,7 +3981,7 @@ void update_auto_close_schedule()
     }
     // Window mode. NTP required; without it we can't know "outside the window."
     time_t now = time(NULL);
-    if (now < 1000000000) {
+    if (now < NTP_EPOCH_MIN) {
         ESP_LOGW(TAG, "AUTO-CLOSE: window mode enabled but NTP not synced. "
                       "Falling back to 60s tick — firing will be skipped until NTP syncs. "
                       "Either enable NTP in settings, or tick 'Ignore time window'.");
@@ -4067,7 +4085,7 @@ static void checkAutoClose()
         // so re-arming on every NTP-loss tick would just spam logs and
         // recursively detach/attach the same Ticker each minute.
         time_t now = time(NULL);
-        if (now >= 1000000000) {
+        if (now >= NTP_EPOCH_MIN) {
             // v23: route through the deferred-flag drain instead of
             // calling update_auto_close_schedule() directly from this
             // Ticker context. Avoids a race with web.cpp's settings-save
@@ -4095,7 +4113,8 @@ static void checkAutoClose()
     // on doorOpenedAtMillis / autoCloseFiredThisCycle deliberately deferred
     // — the audit doc explicitly prefers this cheap re-check.)
     if (garage_door.current_state != CURR_OPEN) return;
-    door_command_force_close(3500);
+    // Was a fixed 3500 ms, whatever hold the user had configured.
+    door_command_force_close(__atomic_load_n(&cachedAutoCloseHoldMs, __ATOMIC_RELAXED));
 }
 
 

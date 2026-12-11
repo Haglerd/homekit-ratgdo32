@@ -382,7 +382,6 @@ public:
     nvRamClass(const nvRamClass &obj) = delete;
     static nvRamClass *getInstance() { return instancePtr; };
 
-    void checkStats();
     int32_t read(const std::string &constKey, const int32_t dflt);
     int32_t read(const std::string &constKey) { return read(constKey, (int32_t)0); };
     std::string read(const std::string &constKey, const char *dflt);
