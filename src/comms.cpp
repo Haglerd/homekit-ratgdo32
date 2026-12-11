@@ -1388,6 +1388,13 @@ void update_door_state(GarageDoorCurrentState current_state)
         if (current_state != prev_current_state)
         {
             __atomic_store_n(&doorCmdPendingAtMs, 0u, __ATOMIC_RELEASE);
+            // Remember how the door came to be stopped. Only a door stopped on
+            // its way up may be closed by the Home tile's next tap; one that
+            // stopped on its way down may have stopped on something.
+            if (current_state == GarageDoorCurrentState::CURR_STOPPED)
+                doorStoppedWhileOpening = (prev_current_state == GarageDoorCurrentState::CURR_OPENING);
+            else
+                doorStoppedWhileOpening = false;
         }
         notify_homekit_current_door_state_change(current_state);
         notify_homekit_target_door_state_change(target_state);
@@ -3498,7 +3505,7 @@ static void send_force_close_release_then_maybe_retry()
 
     // Stop-only (close request on an opening door): press 1 has stopped the
     // door; do not go on to press 2, which would close it.
-    if (__atomic_load_n(&fcStopOnly, __ATOMIC_ACQUIRE))
+    if (__atomic_exchange_n(&fcStopOnly, false, __ATOMIC_ACQ_REL))
     {
         ESP_LOGI(TAG, "FORCE CLOSE: stop-only press released; door left as it is");
         __atomic_store_n(&fcNoCooldownOnce, true, __ATOMIC_RELEASE);
@@ -3693,12 +3700,16 @@ void door_command_force_close(uint32_t hold_ms)
         // press, which closes the door (the full sequence closed a stopped
         // door every time before .108). Without this the request was refused
         // as "already in progress" for the rest of the hold.
+        // Not in single-hold mode, which has no second press: there the
+        // request is refused below as already in progress. The exchange and
+        // the one in the release callback let exactly one side win.
         if (s == GarageDoorCurrentState::CURR_STOPPED &&
+            !forceCloseSingleHoldCached &&
             __atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE) &&
             __atomic_exchange_n(&fcStopOnly, false, __ATOMIC_ACQ_REL))
         {
             ESP_LOGI(TAG, "FORCE CLOSE: close requested during the stop press; continuing to the closing press");
-            force_close_retry_on_sequence_start(hold_ms);
+            force_close_retry_on_sequence_start(forceCloseHoldMsCached);
             return;
         }
     }
@@ -3801,6 +3812,8 @@ void door_command_force_close(uint32_t hold_ms)
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
     __atomic_store_n(&fcStopOnly, stopOnly, __ATOMIC_RELEASE);
+    // A flag left over from an earlier stop must not strip this sequence's cooldown.
+    __atomic_store_n(&fcNoCooldownOnce, false, __ATOMIC_RELEASE);
     if (stopOnly)
         force_close_retry_cancel("close request on an opening door"); // a stop is never retried
     else
