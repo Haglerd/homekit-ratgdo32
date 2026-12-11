@@ -2818,6 +2818,8 @@ bool process_PacketAction(PacketAction &pkt_ac)
 // what carries a force-close past the sensors); instead the next door command
 // releases it first. Set/cleared from esp_timer, HomeSpan and loopTask.
 static volatile bool fcPressUnreleased = false;
+static void request_force_close_clear(const char *reason);
+static volatile bool forceCloseInProgress = false; // defined here: door_command() below reads it
 
 static void release_unreleased_fc_press(const char *why)
 {
@@ -2909,8 +2911,18 @@ bool door_command(DoorAction action)
         }
 
         // A force-close press may still be held (see fcPressUnreleased).
-        // Release it first or the opener ignores the press below.
-        release_unreleased_fc_press("before next door command");
+        // Release it first or the opener ignores the press below. Only for
+        // Open and Stop: those are the user taking the door back. Close and
+        // Toggle (which is how a close is sent on this path) must not end a
+        // force-close hold early.
+        if (action == DoorAction::Open || action == DoorAction::Stop)
+        {
+            // Also end the sequence, so a pending second attempt cannot press
+            // on top of this command (hold-expiry callback window, gap window).
+            if (__atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE))
+                request_force_close_clear("open/stop command during force-close");
+            release_unreleased_fc_press("before open/stop command");
+        }
 
         // SECURITY1.0/2.0 commands
         PacketData data;
@@ -3015,7 +3027,7 @@ static volatile uint32_t forceCloseHoldMsCached = 3500;
 // holding the wall button). Updated via comms_refresh_force_close_single_hold
 // from helperForceCloseSingleHold (settings save) and at boot in setup_comms.
 static volatile bool forceCloseSingleHoldCached = false;
-static volatile bool forceCloseInProgress = false;
+// forceCloseInProgress is defined above door_command() (used there).
 // log-audit-20260515-009: reentry cooldown — timestamp (set by
 // clear_force_close_state BEFORE the inProgress atomic_clear) gates a second
 // FC sequence from firing inside the cross-task race window where the
