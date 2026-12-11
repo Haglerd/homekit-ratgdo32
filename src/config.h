@@ -86,6 +86,7 @@ constexpr char cfg_logLevel[] PROGMEM = "logLevel";
 constexpr char cfg_dcOpenClose[] PROGMEM = "dcOpenClose";
 constexpr char cfg_dcBypassTTC[] PROGMEM = "dcBypassTTC";
 constexpr char cfg_useToggle[] PROGMEM = "useToggle";
+constexpr char cfg_reverseOnStop[] PROGMEM = "reverseOnStop";
 constexpr char cfg_dcDebounceDuration[] PROGMEM = "dcDebounceDuration";
 constexpr char cfg_useSWserial[] PROGMEM = "useSWserial";
 constexpr char cfg_obstFromStatus[] PROGMEM = "obstFromStatus";
@@ -311,6 +312,7 @@ public:
     bool getDCOpenClose() { return std::get<bool>(get(cfg_dcOpenClose)); };
     bool getDCBypassTTC() { return std::get<bool>(get(cfg_dcBypassTTC)); };
     bool getUseToggle() { return std::get<bool>(get(cfg_useToggle)); };
+    bool getReverseOnStop() { return std::get<bool>(get(cfg_reverseOnStop)); };
     uint32_t getDCDebounceDuration() { return std::get<int>(get(cfg_dcDebounceDuration)); };
     bool getObstFromStatus() { return std::get<bool>(get(cfg_obstFromStatus)); };
     uint32_t getBuiltInTTC() { return std::get<int>(get(cfg_builtInTTC)); };

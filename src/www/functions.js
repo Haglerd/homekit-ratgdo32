@@ -666,6 +666,7 @@ function setElementsFromStatus(status) {
                 break;
             case "laserHomeKit":
             case "useToggle":
+            case "reverseOnStop":
             case "useSWserial":
             case "obstFromStatus":
                 document.getElementById(key).checked = value;
@@ -1703,6 +1704,7 @@ async function saveSettings() {
     const dcOpenClose = (document.getElementById("dcOpenClose").checked) ? '1' : '0';
     const dcBypassTTC = (document.getElementById("dcBypassTTC").checked) ? '1' : '0';
     const useToggle = (document.getElementById("useToggle").checked) ? '1' : '0';
+    const reverseOnStop = (document.getElementById("reverseOnStop").checked) ? '1' : '0';
     const useSWserial = (document.getElementById("useSWserial").checked) ? '1' : '0';
     const obstFromStatus = (document.getElementById("obstFromStatus").checked) ? '1' : '0';
 
@@ -1818,6 +1820,7 @@ async function saveSettings() {
         "dcOpenClose", dcOpenClose,
         "dcBypassTTC", dcBypassTTC,
         "useToggle", useToggle,
+        "reverseOnStop", reverseOnStop,
         "assistDuration", assistDuration,
         "motionTriggers", motionTriggers,
         "occupancyDuration", occupancyDuration,
