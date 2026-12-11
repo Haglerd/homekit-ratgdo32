@@ -388,8 +388,6 @@ uint32_t rolling_code = 0;
 uint32_t last_saved_code = 0;
 #define MAX_CODES_WITHOUT_FLASH_WRITE 10
 
-static _millis_t stopSentClosePending = 0;
-
 #ifndef USE_GDOLIB // the GDOLIB set_light/set_lock/door paths do not use these
 // ---- command debounce (ported from upstream 882ab3d / d99b8df, adapted) ----
 // Upstream uses plain bools that never expire; one lost TX would then block
@@ -485,7 +483,25 @@ static inline void sweep_expired_pending()
     w = __atomic_load_n(&lockCmdPending, __ATOMIC_ACQUIRE);
     if (w != 0 && (uint32_t)(now - (w & ~1u)) >= LIGHT_LOCK_CMD_DEBOUNCE_MS)
         claim_word(&lockCmdPending, &w, 0u);
+    // stopFollowUp expires in stop_follow_up_consume(), which runs on every
+    // update_door_state() call as this sweep does.
 }
+
+// ---- reverse-on-stop follow-up (upstream ac43d16, adapted) ----
+// Optional (cfg_reverseOnStop, default OFF). A close request while the door is
+// opening (or, Sec+2.0 only, an open request while it is closing) sends Stop.
+// With the option on, the request is completed once the door reports STOPPED.
+// Word: enc_pending(true = re-open, false = close), 0 = none. It is only ever
+// set when the option is on and a Stop actually went out, so with the option
+// off it stays 0 and stop_follow_up_consume() is a single atomic load.
+// Force-close: door_command_force_close() clears the word before anything
+// else, and the consumer drops it if a force-close is in flight or TTCtimer is
+// armed, so a follow-up can never press into or re-arm over a force-close.
+// 3000 ms: same margin as DOOR_CMD_DEBOUNCE_MS (press->report is 1.65-1.93 s
+// on the Sec+1.0 home unit; upstream uses 2000).
+static constexpr uint32_t STOP_FOLLOW_UP_WINDOW_MS = 3000;
+static volatile uint32_t stopFollowUp = 0;
+static void stop_follow_up_consume(GarageDoorCurrentState current_state);
 #endif // not USE_GDOLIB
 
 /******************************* SECURITY 1.0 *********************************/
@@ -1384,6 +1400,12 @@ void update_door_state(GarageDoorCurrentState current_state)
 
     // Update the global
     doorState = current_state;
+
+#ifndef USE_GDOLIB
+    // Last, so a follow-up command sees the state just reported above and the
+    // door-command debounce has already been released by the state change.
+    stop_follow_up_consume(current_state);
+#endif
 }
 
 void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
@@ -2134,21 +2156,6 @@ void comms_loop_sec2()
                     {
                         notify_homekit_motion(true);
                     }
-                }
-            }
-
-            if (stopSentClosePending)
-            {
-                if (_millis() - stopSentClosePending < 1000)
-                {
-                    // We sent a stop command, and have received a response from the GDO. So now will followup with the close command.
-                    stopSentClosePending = 0;
-                    close_door();
-                }
-                else
-                {
-                    stopSentClosePending = 0;
-                    ESP_LOGI(TAG, "Door did not respond to our stop command in time (1 second), do not send close command");
                 }
             }
 
@@ -3246,6 +3253,11 @@ void comms_refresh_force_close_single_hold()
 
 void door_command_force_close(uint32_t hold_ms)
 {
+    // A force-close request cancels any pending reverse-on-stop follow-up,
+    // before any of the gates below, so the follow-up can never fire into or
+    // after this sequence. No-op (word is 0) unless reverse-on-stop is enabled.
+    __atomic_store_n(&stopFollowUp, 0u, __ATOMIC_RELEASE);
+
     if (doorControlType != 1)
     {
         ESP_LOGW(TAG, "FORCE CLOSE: Sec+2.0 protocol has no force-close-override packet (DoorAction carries press/release only); falling back to normal close (doorControlType=%lu) — photo-eye obstruction will still block", doorControlType);
@@ -3867,6 +3879,11 @@ GarageDoorCurrentState open_door()
 #else
         if (!door_command(DoorAction::Stop))
             return garage_door.current_state; // dropped: report the real state
+        // Re-open follow-up is Sec+2.0 only: a Sec+1.0 opener reverses to
+        // Opening by itself on a press while closing, and a second press
+        // would stop that reversal.
+        if (doorControlType == 2 && userConfig->getReverseOnStop())
+            __atomic_store_n(&stopFollowUp, enc_pending(true), __ATOMIC_RELEASE);
 #endif
         return GarageDoorCurrentState::CURR_STOPPED;
     }
@@ -4038,8 +4055,11 @@ GarageDoorCurrentState close_door(bool bypass_ttc)
 #else
         if (!door_command(DoorAction::Stop))
             return garage_door.current_state; // dropped: no stop went out, so no follow-up close
+        if (doorControlType != 3 && userConfig->getReverseOnStop())
+            __atomic_store_n(&stopFollowUp, enc_pending(false), __ATOMIC_RELEASE);
+        else
+            ESP_LOGI(TAG, "Door will stay stopped until the next command");
 #endif
-        stopSentClosePending = _millis();
         return GarageDoorCurrentState::CURR_STOPPED;
     }
 
@@ -4103,6 +4123,72 @@ GarageDoorCurrentState close_door(bool bypass_ttc)
     }
     return GarageDoorCurrentState::CURR_CLOSING;
 }
+
+#ifndef USE_GDOLIB
+// Reverse-on-stop consumer. Called at the end of update_door_state(), so it
+// runs on the task that processes GDO status. See the stopFollowUp comment.
+static void stop_follow_up_consume(GarageDoorCurrentState current_state)
+{
+    uint32_t w = __atomic_load_n(&stopFollowUp, __ATOMIC_ACQUIRE);
+    if (w == 0)
+        return; // always the case when reverse-on-stop is off
+
+    const uint32_t ageMs = pending_age_ms(w);
+    const bool stopped = (current_state == GarageDoorCurrentState::CURR_STOPPED);
+    const bool atEnd = (current_state == GarageDoorCurrentState::CURR_OPEN ||
+                        current_state == GarageDoorCurrentState::CURR_CLOSED);
+    if (!stopped && !atEnd && ageMs < STOP_FOLLOW_UP_WINDOW_MS)
+        return; // still moving, still inside the window: keep waiting
+
+    // Take the word before acting, so the command below cannot be issued twice
+    // and so close_door()/open_door() cannot see a stale request. If the claim
+    // fails, another task cleared or replaced it; the next status re-evaluates.
+    if (!claim_word(&stopFollowUp, &w, 0u))
+        return;
+
+    if (!stopped || ageMs >= STOP_FOLLOW_UP_WINDOW_MS)
+    {
+        if (!atEnd)
+            ESP_LOGI(TAG, "No stopped report within %lums of our stop command (%s after %lums), no follow-up command sent",
+                     (unsigned long)STOP_FOLLOW_UP_WINDOW_MS, DOOR_STATE(current_state), (unsigned long)ageMs);
+        return;
+    }
+    // Read the setting before the force-close checks, so nothing slow sits
+    // between those checks and the command or timer arm below.
+    const uint32_t ttcSeconds = userConfig->getTTCseconds();
+    cancel_builtin_TTC_countdown();
+    if (__atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE))
+    {
+        ESP_LOGI(TAG, "Reverse on stop: force-close in progress, follow-up dropped");
+        return;
+    }
+    if (TTCtimer.active())
+    {
+        ESP_LOGI(TAG, "Reverse on stop: delay timer already running, follow-up dropped");
+        return;
+    }
+
+    if (w & 1u)
+    {
+        ESP_LOGI(TAG, "Reverse on stop: door stopped, re-opening");
+        (void)door_command_open_impl();
+        return;
+    }
+
+    // Close, with the same time-to-close warning as any other close request.
+    // preempt_force_close=false: this must never tear down a force-close.
+    if (ttcSeconds == 0)
+    {
+        (void)door_command_close_impl();
+        ESP_LOGI(TAG, "Reverse on stop: door stopped, closing");
+    }
+    else
+    {
+        delayFnCall(ttcSeconds * 1000, door_command_close, false);
+        ESP_LOGI(TAG, "Reverse on stop: door stopped, closing after %lu second delay", (unsigned long)ttcSeconds);
+    }
+}
+#endif // not USE_GDOLIB
 
 #if defined(ESP8266) || !defined(USE_GDOLIB)
 GarageDoorCurrentState toggle_door(bool bypass_ttc)
