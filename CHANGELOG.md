@@ -10,6 +10,19 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.108 (2026-12-11) — taps during a force-close do what was asked; light button released when a hold is cancelled
+
+- **Root cause of ignored presses.** A force-close hold flashes the light with light-button presses and only released them when the hold ran to its end. When the door started moving, or an Open cancelled the hold, the light button stayed pressed and the Sec+1.0 opener ignored the door button. Measured on the door: an Open during a force-close was ignored 10 of 10 times; with the light released first it reversed 3 of 3 times, and a force-close left alone with the light released mid-close still closed 3 of 3 times. The release is now sent wherever a hold is cancelled.
+- **Close on an opening door stops it.** The same held press as before is sent, but the sequence ends there instead of going on to the press that closed the door. The next Close request closes it. Close requests in the roughly 7 seconds after the stop are refused (hold plus cooldown).
+- **Open during a force-close.** Before the door has moved it cancels the rest of the sequence; this cannot take back a press the opener already accepted. While the door is closing it now reverses the door (a Sec+1.0 opener reverses, it does not stop and wait). Right after a stop-only press it opens the stopped door.
+- **Stopped door reported as Closed.** When an Open got no movement from a stopped door the firmware reported Closed. It now keeps reporting Stopped.
+- **Start-up.** Door and light commands are refused on Sec+1.0 until the unit has finished looking for a wall panel. A command in that window made the opener reply, the reply was taken as a wall panel, and the unit never started emulating one.
+- **Obstruction in HomeKit.** Every HomeKit door command cleared the obstruction flag; it now carries the real value.
+- **Upload crash.** A POST to `/update` that was not a multipart form crashed the device (LoadProhibited in `handle_firmware_upload`). The web page upload was not affected.
+- **Not changed.** Force-close presses, hold, gap, cooldown and the single retry from .107.
+- **Not run on hardware before release.** The firmware sends a light release only, where the door tests sent a press and a release; the start-up gate on a unit with a real digital wall panel. Builds for all three ESP32 envs; three independent reviews, state table in PR #245.
+- **Files**: `src/comms.cpp`, `src/comms.h`, `src/web.cpp`, `src/homekit.cpp`, `CHANGELOG.md`, `docs/manifest.json`.
+
 ### v3.4.4-forceclose.107 (2026-12-11) — one force-close retry after an unrequested reversal; blinded beam shown as an obstruction
 
 - **Retry.** With the sun on the photo-eye the Sec+1.0 opener sometimes backs out of a force-close part-way and reopens the door, though the firmware sends the same bytes as in closes that finish. When a close started by a force-close reverses and no one asked for it, force-close runs once more as soon as the door reports open. One retry per request, for every force-close including the auto-close timer. Any user door request cancels it. If the retry reverses too, the door stays open.
