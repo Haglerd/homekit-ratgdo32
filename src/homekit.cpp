@@ -2265,14 +2265,24 @@ boolean DEV_GarageDoor::update()
     ESP_LOGI(TAG, "Garage Door Characteristics Update, door target: %s", DOOR_STATE(target->getNewVal()));
     // An Open request cancels a pending force-close retry, before the
     // redundancy guard below can drop it (an Open on an opening door is).
-    if (target->getNewVal() == target->OPEN)
+    // The Home tile sends Open for any tap on a door that is stopped part-way;
+    // it has no way to ask for Close there. On Sec+1.0 that tap closes the
+    // door: stop, then tap again to close (owner decision 2026-12-11). Open
+    // from the web page still opens a stopped door.
+    const bool stoppedTapCloses = (target->getNewVal() == target->OPEN) &&
+                                  doorControlType == 1 &&
+                                  garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED;
+    if (stoppedTapCloses)
+        ESP_LOGI(TAG, "HK primary tile: tap on a stopped door closes it");
+    const bool wantOpen = (target->getNewVal() == target->OPEN) && !stoppedTapCloses;
+    if (wantOpen)
         force_close_retry_cancel("HomeKit Open");
     // An Open while a force-close is still working the button must reach
     // open_door() to cancel it, even though the door still reads Open.
-    const bool openCancelsFc = (target->getNewVal() == target->OPEN) && force_close_in_progress();
-    if (!openCancelsFc && hk_target_is_redundant(target->getNewVal(), "primary tile")) return true;
+    const bool openCancelsFc = wantOpen && force_close_in_progress();
+    if (!openCancelsFc && !stoppedTapCloses && hk_target_is_redundant(target->getNewVal(), "primary tile")) return true;
     GarageDoorCurrentState state;
-    if (target->getNewVal() == target->OPEN)
+    if (wantOpen)
     {
         state = open_door();
     }
