@@ -2247,6 +2247,8 @@ static bool hk_target_is_redundant(uint8_t requestedTarget, const char *tag)
     return true;
 }
 
+volatile bool doorStoppedWhileOpening = false;
+
 boolean DEV_GarageDoor::update()
 {
     // The remote-lockout Lock is a characteristic on THIS GarageDoorOpener
@@ -2267,11 +2269,14 @@ boolean DEV_GarageDoor::update()
     // redundancy guard below can drop it (an Open on an opening door is).
     // The Home tile sends Open for any tap on a door that is stopped part-way;
     // it has no way to ask for Close there. On Sec+1.0 that tap closes the
-    // door: stop, then tap again to close (owner decision 2026-12-11). Open
-    // from the web page still opens a stopped door.
+    // door: stop, then tap again to close (owner decision 2026-12-11). Only
+    // for a door that stopped on its way up; one that stopped on its way
+    // down is opened as before, never driven down again. Open from the web
+    // page still opens a stopped door.
     const bool stoppedTapCloses = (target->getNewVal() == target->OPEN) &&
                                   doorControlType == 1 &&
-                                  garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED;
+                                  garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED &&
+                                  doorStoppedWhileOpening;
     if (stoppedTapCloses)
         ESP_LOGI(TAG, "HK primary tile: tap on a stopped door closes it");
     const bool wantOpen = (target->getNewVal() == target->OPEN) && !stoppedTapCloses;
