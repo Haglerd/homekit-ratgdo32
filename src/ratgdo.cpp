@@ -408,6 +408,7 @@ void service_timer_loop()
     // so the orphan sweep never targets the active upload slot — only
     // OTHER stale slots. Force-close / auto-close drains stay BELOW the
     // gate (cheaper to delay 30s than the SSE socket holds).
+    process_sse_heartbeats();
     sweep_sse_orphans();
     process_sse_pending_removes();
 
