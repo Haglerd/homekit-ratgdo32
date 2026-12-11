@@ -34,13 +34,9 @@ The device's "Update from GitHub" button (`src/www/functions.js` ~1071-1268) doe
 
 ## Build tools — pio.exe location
 
-PlatformIO Core (6.1.19 as of 2026-10-18) is installed via `pip install --user platformio` under **Python 3.10** (`C:\Python310\python.exe`; there is no Python 3.14 on this machine). The binary:
+PlatformIO Core (6.1.19) runs as a module under **Python 3.13** (`C:\Python313\python.exe -m platformio`). Python 3.10 was removed from this machine (found 2026-12-11), so the old `...\Roaming\Python\Python310\Scripts\pio.exe` launcher still exists but exits 1 with no output — don't use it.
 
-```
-C:\Users\Dakot\AppData\Roaming\Python\Python310\Scripts\pio.exe
-```
-
-Reinstall/upgrade if missing: `/c/Python310/python.exe -m pip install -U --user platformio`.
+Reinstall/upgrade if missing: `/c/Python313/python.exe -m pip install -U platformio`.
 
 **Core dir must be `C:\pio`** (`PLATFORMIO_CORE_DIR`). The default `~/.platformio` fails on first install with `FileNotFoundError ... esp32-arduino-libs\esp32c6\include\espressif__esp_matter\connectedhomeip\...` because the unpacked paths exceed Windows MAX_PATH; the short prefix is what made it fit (2026-10-18). Long-path support is not enabled in the registry.
 
@@ -49,10 +45,10 @@ Reinstall/upgrade if missing: `/c/Python310/python.exe -m pip install -U --user 
 ```bat
 @echo off
 set "MSYSTEM=" & set "MSYS=" & set "MINGW_PREFIX="
-set "PATH=C:\Python310;C:\Python310\Scripts;C:\Users\Dakot\AppData\Roaming\Python\Python310\Scripts;C:\Windows\System32;C:\Windows;C:\Program Files\Git\cmd"
+set "PATH=C:\Python313;C:\Python313\Scripts;C:\Windows\System32;C:\Windows;C:\Program Files\Git\cmd"
 set "PLATFORMIO_CORE_DIR=C:\pio"
 cd /d C:\Users\Dakot\dev\homekit-ratgdo32
-"C:\Users\Dakot\AppData\Roaming\Python\Python310\Scripts\pio.exe" run -e %1
+C:\Python313\python.exe -m platformio run -e %1
 ```
 
 Invoke it from Bash with path-conversion disabled (git-bash mangles `/c` → `C:\`):
