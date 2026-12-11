@@ -2263,6 +2263,10 @@ boolean DEV_GarageDoor::update()
     }
 
     ESP_LOGI(TAG, "Garage Door Characteristics Update, door target: %s", DOOR_STATE(target->getNewVal()));
+    // An Open request cancels a pending force-close retry, before the
+    // redundancy guard below can drop it (an Open on an opening door is).
+    if (target->getNewVal() == target->OPEN)
+        force_close_retry_cancel("HomeKit Open");
     if (hk_target_is_redundant(target->getNewVal(), "primary tile")) return true;
     GarageDoorCurrentState state;
     if (target->getNewVal() == target->OPEN)
@@ -2348,6 +2352,8 @@ boolean DEV_GarageDoorForceClose::update()
 {
     const uint8_t tgt = target->getNewVal();
     ESP_LOGI(TAG, "Force-close tile target: %s", DOOR_STATE(tgt));
+    if (tgt == target->OPEN)
+        force_close_retry_cancel("HomeKit Open (FC tile)");
     if (hk_target_is_redundant(tgt, "FC tile")) return true;
     if (tgt == target->OPEN)
     {

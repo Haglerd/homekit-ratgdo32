@@ -2460,6 +2460,9 @@ bool helperGarageLightOn(const std::string &key, const char *value, configSettin
 
 bool helperGarageDoorState(const std::string &key, const char *value, configSetting *action)
 {
+    // A door request from the web page cancels a pending force-close retry,
+    // even one that open_door()/close_door() would drop as already satisfied.
+    force_close_retry_cancel("web door request");
     if (atoi(value) == 1)
         open_door();
     else
