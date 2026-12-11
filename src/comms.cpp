@@ -207,6 +207,10 @@ static volatile bool autoCloseRescheduleRequested = false;
 // Defaults match userSettings constructor defaults so reads before the
 // first refresh are safe.
 static volatile uint32_t cachedAutoCloseMinutes      = 0;
+// Hold time the auto-close force-close uses: the configured hold for the
+// active press mechanic. Cached because checkAutoClose runs on the esp_timer
+// task and must not read userConfig. Default matches the old fixed value.
+static volatile uint32_t cachedAutoCloseHoldMs       = 3500;
 static volatile bool     cachedAutoCloseIgnoreWindow = false;
 // v43 (audit W27): defaults pulled from config.h so the four sites that
 // hard-code 1320/360 (config.cpp defaults table, this cache, and the
@@ -227,6 +231,12 @@ void comms_refresh_auto_close_config()
     // RELAXED on the first four because the RELEASE on the LAST store
     // (cachedAutoCloseEnabled) orders all earlier writes; readers do
     // the matching ACQUIRE on cachedAutoCloseEnabled first.
+#ifndef ESP8266
+    __atomic_store_n(&cachedAutoCloseHoldMs,
+                     userConfig->getForceCloseSingleHold() ? userConfig->getForceCloseHoldMsSingle()
+                                                           : userConfig->getForceCloseHoldMs(),
+                     __ATOMIC_RELAXED);
+#endif
     __atomic_store_n(&cachedAutoCloseMinutes,      userConfig->getAutoCloseMinutes(),      __ATOMIC_RELAXED);
     __atomic_store_n(&cachedAutoCloseIgnoreWindow, userConfig->getAutoCloseIgnoreWindow(), __ATOMIC_RELAXED);
     __atomic_store_n(&cachedAutoCloseStartMinutes, userConfig->getAutoCloseStartMinutes(), __ATOMIC_RELAXED);
@@ -4103,7 +4113,8 @@ static void checkAutoClose()
     // on doorOpenedAtMillis / autoCloseFiredThisCycle deliberately deferred
     // — the audit doc explicitly prefers this cheap re-check.)
     if (garage_door.current_state != CURR_OPEN) return;
-    door_command_force_close(3500);
+    // Was a fixed 3500 ms, whatever hold the user had configured.
+    door_command_force_close(__atomic_load_n(&cachedAutoCloseHoldMs, __ATOMIC_RELAXED));
 }
 
 
