@@ -1374,13 +1374,17 @@ async function firmwareUpdate(github = true) {
                 location.href = "/";
                 return;
             }
-            if (confirm(`Firmware upload error: ${rebootMsg} Existing firmware not replaced. Proceed to reboot device? NOTE: Reboot is required to re-enable HomeKit services.`)) {
-                rebootRATGDO(false);
-            }
-            else {
+            if (response.status === 401) {
+                // Rejected before anything was stopped: nothing to restart.
+                alert("Firmware upload rejected: not authorized. Existing firmware not replaced.");
                 showRebootMsg = false;
                 location.href = "/";
+                return;
             }
+            // The device restarts itself about a second after a failed upload to bring
+            // HomeKit and door control back (services are stopped for the transfer).
+            alert(`Firmware upload error: ${rebootMsg} Existing firmware not replaced. The device will now restart to restore HomeKit and door control.`);
+            rebootMsg = "Firmware upload failed, existing firmware kept.";
             return;
         }
         // Upload and verify succeeded, so reboot...

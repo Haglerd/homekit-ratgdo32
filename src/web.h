@@ -36,6 +36,8 @@ extern void web_loop();
 // inside Ticker callbacks to avoid the in-callback Ticker.detach() →
 // vTaskDelete → uxListRemove crash). Call from main-loop context.
 extern void process_sse_pending_removes();
+// Send SSE heartbeats flagged by the per-subscription Tickers. loopTask only.
+extern void process_sse_heartbeats();
 // Orphan-slot sweep. Flags slots leaked past the heartbeat Ticker
 // (heartbeat=0, pre-handshake abandons, idle wedged sockets).
 // Called from service_timer_loop.
