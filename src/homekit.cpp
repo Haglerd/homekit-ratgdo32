@@ -1887,6 +1887,11 @@ bool enable_service_homekit_force_close(int mode)
     return false;
 }
 
+// HomeKit pairing code. The QR payload and HomeSpan's accepted code must
+// match, so both forms live here together; change them as a pair.
+#define HOMEKIT_PAIRING_CODE "25102023"
+#define HOMEKIT_PAIRING_CODE_INT ((uint32_t)25102023)
+
 /****************************************************************************
  * Setup HomeKit, HomeSpan version.
  */
@@ -1921,10 +1926,10 @@ void setup_homekit()
     toBase62(setupID, sizeof(setupID), uid); // always includes leading zeros
     ESP_LOGI(TAG, "HomeKit pairing QR Code ID: %s", &setupID[1]);
     HapQR qrCode;
-    strlcpy(qrPayload, qrCode.get((uint32_t)25102023, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
+    strlcpy(qrPayload, qrCode.get(HOMEKIT_PAIRING_CODE_INT, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
     ESP_LOGI(TAG, "HomeKit QR setup payload: %s", qrPayload);
     homeSpan.setQRID(&setupID[1]);
-    homeSpan.setPairingCode("25102023"); // On Oct 25, 2023, Chamberlain announced they were disabling API
+    homeSpan.setPairingCode(HOMEKIT_PAIRING_CODE); // On Oct 25, 2023, Chamberlain announced they were disabling API
                                          // access for "unauthorized" third parties.
     homeSpan.setWifiBegin(wifiBegin);
     homeSpan.setConnectionCallback(connectionCallback);
