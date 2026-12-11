@@ -1321,6 +1321,10 @@ String *ratgdoAuthenticate(HTTPAuthMethod mode, String enteredUsernameOrReq, Str
     // Basic is refused too: it would send the password in clear text.
     if (mode != DIGEST_AUTH)
         return nullptr;
+    // The core folds the username the client sent into the digest, so any
+    // username with the right password used to pass. Require the configured one.
+    if (!enteredUsernameOrReq.equals(userConfig->getwwwUsername()))
+        return nullptr;
     String *pw = new String(read_door_str(nvram_ratgdo_pw, "password").c_str());
     return pw;
 }
