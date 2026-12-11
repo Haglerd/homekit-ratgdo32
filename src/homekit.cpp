@@ -2257,8 +2257,6 @@ static bool hk_target_is_redundant(uint8_t requestedTarget, const char *tag)
     return true;
 }
 
-volatile bool doorStoppedWhileOpening = false;
-
 boolean DEV_GarageDoor::update()
 {
     // The remote-lockout Lock is a characteristic on THIS GarageDoorOpener

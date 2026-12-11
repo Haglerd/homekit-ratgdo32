@@ -146,6 +146,7 @@ SoftwareSerial sw_serial;
 
 #define COMMS_STATUS_TIMEOUT (3 * 1000) // Allow 3 seconds to retrieve initial status
 bool comms_status_done = false;
+volatile bool doorStoppedWhileOpening = false;
 static _millis_t comms_status_start = 0;
 static _millis_t tx_minimum_delay = SECPLUS2_TX_MINIMUM_DELAY;
 uint32_t doorControlType = 0;
