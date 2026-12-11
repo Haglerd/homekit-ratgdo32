@@ -1558,7 +1558,11 @@ void printLogInfo(const char *buf)
     ratgdoLogger->printMessageLog(Serial);
 }
 
-void setLogLevel(const char *buf)
+// Parse the numeric argument of a HomeSpan CLI command. Scans the whole
+// buffer and returns the LAST run of digits (0 if none); a '-' is skipped,
+// so the result is never negative. const_cast is only for strtol's endptr
+// type; the buffer is never written.
+static long cli_int_arg(const char *buf)
 {
     long value = 0;
     char *p = const_cast<char *>(buf);
@@ -1573,6 +1577,12 @@ void setLogLevel(const char *buf)
             p++;
         }
     }
+    return value;
+}
+
+void setLogLevel(const char *buf)
+{
+    long value = cli_int_arg(buf);
     if (value >= 0 && value <= 5)
     {
         Serial.printf("Set log level to %d\n", value);
@@ -1594,19 +1604,7 @@ void enableImprov(const char *buf)
 #ifdef USE_GDOLIB
 void testMoveDoor(const char *buf)
 {
-    long value = 0;
-    char *p = const_cast<char *>(buf);
-    while (*p)
-    {
-        if (isdigit(*p))
-        {
-            value = strtol(p, &p, 10);
-        }
-        else
-        {
-            p++;
-        }
-    }
+    long value = cli_int_arg(buf);
     if (value >= 0 && value <= 100)
     {
         // v40 (audit W22): `%\n` is an invalid printf conversion specification
