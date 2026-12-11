@@ -141,6 +141,9 @@ SoftwareSerial sw_serial;
 // the high bits are random. Both ID-generation sites must use the same value.
 #define SECPLUS2_DEVICE_CLASS_ID 0x539
 
+// time(NULL) below this (Sep 2001) means SNTP has not set the clock yet.
+#define NTP_EPOCH_MIN 1000000000
+
 #define COMMS_STATUS_TIMEOUT (3 * 1000) // Allow 3 seconds to retrieve initial status
 bool comms_status_done = false;
 static _millis_t comms_status_start = 0;
@@ -3850,7 +3853,7 @@ void door_command_force_close(uint32_t hold_ms)
 static bool autoCloseInWindow(uint32_t *outNowMOD)
 {
     time_t now = time(NULL);
-    if (now < 1000000000) {
+    if (now < NTP_EPOCH_MIN) {
         if (outNowMOD) *outNowMOD = 0;
         return false;
     }
@@ -3967,7 +3970,7 @@ void update_auto_close_schedule()
     }
     // Window mode. NTP required; without it we can't know "outside the window."
     time_t now = time(NULL);
-    if (now < 1000000000) {
+    if (now < NTP_EPOCH_MIN) {
         ESP_LOGW(TAG, "AUTO-CLOSE: window mode enabled but NTP not synced. "
                       "Falling back to 60s tick — firing will be skipped until NTP syncs. "
                       "Either enable NTP in settings, or tick 'Ignore time window'.");
@@ -4071,7 +4074,7 @@ static void checkAutoClose()
         // so re-arming on every NTP-loss tick would just spam logs and
         // recursively detach/attach the same Ticker each minute.
         time_t now = time(NULL);
-        if (now >= 1000000000) {
+        if (now >= NTP_EPOCH_MIN) {
             // v23: route through the deferred-flag drain instead of
             // calling update_auto_close_schedule() directly from this
             // Ticker context. Avoids a race with web.cpp's settings-save
