@@ -6,7 +6,8 @@
     "newPW": "readonly",
     "confirmPW": "readonly",
     "QRCode": "readonly",
-    "marked": "readonly"
+    "marked": "readonly",
+    "uuidv4": "readonly"
   },
   "rules": {
     "no-duplicate-case": "error",

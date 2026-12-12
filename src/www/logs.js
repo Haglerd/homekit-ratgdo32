@@ -13,8 +13,7 @@ var msgJson = undefined;        // for status
 // Pre-v27, every reload allocated a fresh UUID + slot; with the firmware
 // orphan sweep on a 15s pre-handshake / 120s idle timeout, you could
 // fill all 8 SSE_MAX_CHANNELS by reloading logs.html ~6 times in 15s.
-// uuidv4 is hoisted (function declaration further down), so the IIFE
-// can call it from this earlier line.
+// uuidv4 comes from common.js, which logs.html loads before this file.
 const clientUUID = (function () {
     try {
         const KEY = 'ratgdo-logs-uuid';
@@ -418,11 +417,4 @@ async function dumpHomeKitState() {
         status.style.color = "#a33";
     }
     setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
-}
-// Generate a UUID.  Cannot use crypto.randomUUID() because that will only run
-// in a secure environment, which is not possible with ratgdo.
-function uuidv4() {
-    return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c =>
-        (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)
-    );
 }
