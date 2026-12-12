@@ -1401,6 +1401,43 @@ String *ratgdoAuthenticate(HTTPAuthMethod mode, String enteredUsernameOrReq, Str
 // as a hard fail. Returns true to proceed, false (with 403 sent) to
 // reject. Stack-local char buffers — no heap allocations per POST.
 
+// RFC 6874 zone-ID strip for a lowercased IPv6 host that keeps its brackets:
+// "[fe80::1%eth0]..." (or %25eth0) becomes "[fe80::1]". Replacing '%' with ']'
+// and terminating also drops any trailing port past the original ']'.
+// Shared by extractHostFromUrl and normalize_host_header.
+static inline __attribute__((always_inline)) void strip_ipv6_zone(char *host)
+{
+    char *zone = strchr(host, '%');
+    char *closeBracket = strchr(host, ']');
+    if (zone && closeBracket && zone < closeBracket) {
+        *zone = ']';
+        *(zone + 1) = '\0';
+    }
+}
+
+// Host / X-Forwarded-Host pipeline: lowercase `in` into `out` (at most
+// outSize - 1 chars; `out` must arrive zero-filled), then drop the port —
+// after the ']' for a bracketed IPv6 host, at the first ':' otherwise — and
+// strip an IPv6 zone ID. No degenerate-host check here; enforce_same_origin
+// applies that to the Host header only.
+static inline __attribute__((always_inline)) void normalize_host_header(const char *in, char *out, size_t outSize)
+{
+    for (size_t i = 0; in[i] != '\0' && i < outSize - 1; i++) {
+        char c = in[i];
+        out[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    if (out[0] == '[') {
+        // IPv6: keep [...], drop port after the ']'.
+        char *closeBracket = strchr(out, ']');
+        if (closeBracket) *(closeBracket + 1) = '\0';
+        strip_ipv6_zone(out);
+    } else {
+        // IPv4 / hostname: drop port after the ':'.
+        char *colon = strchr(out, ':');
+        if (colon) *colon = '\0';
+    }
+}
+
 // Writes lowercased host (brackets retained for IPv6) to `out`,
 // null-terminated. Returns true on success, false on malformed input
 // (`out[0]` set to '\0'). Bracket-aware: IPv6 hosts include the `[…]`,
@@ -1450,14 +1487,7 @@ static bool extractHostFromUrl(const char *url, char *out, size_t outSize)
     // IPv6 canonicalization: strip RFC 6874 zone-ID (%eth0,
     // %25eth0) and fail-close on degenerate '[]', '[%foo]'.
     if (out[0] == '[') {
-        char *zone = strchr(out, '%');
-        char *closeBracket = strchr(out, ']');
-        if (zone && closeBracket && zone < closeBracket) {
-            // Replace '%' with ']' and terminate — drops zone-ID
-            // and any trailing port portion past the original ']'.
-            *zone = ']';
-            *(zone + 1) = '\0';
-        }
+        strip_ipv6_zone(out);
         // Smallest valid IPv6 bracket form is '[::]' (4 chars).
         // Anything < 3 has no usable host inside.
         if (strlen(out) < 3) {
@@ -1506,32 +1536,12 @@ static bool enforce_same_origin(const char *uriForLog)
         return false;
     }
 
-    // Lowercase + bracket-aware port-strip the Host header.
+    // Lowercase + bracket-aware port-strip + IPv6 zone-ID strip the Host
+    // header, so it matches the form extractHostFromUrl produces on the
+    // Origin/Referer side; then the degenerate reject.
     char hostOnly[64] = {0};
-    for (size_t i = 0; myHost[i] != '\0' && i < sizeof(hostOnly) - 1; i++) {
-        char c = myHost[i];
-        hostOnly[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-    }
+    normalize_host_header(myHost, hostOnly, sizeof(hostOnly));
     if (hostOnly[0] == '[') {
-        // IPv6 Host: keep [...], drop port after the ']'.
-        char *closeBracket = strchr(hostOnly, ']');
-        if (closeBracket) *(closeBracket + 1) = '\0';
-    } else {
-        // IPv4 / hostname: drop port after the ':'.
-        char *colon = strchr(hostOnly, ':');
-        if (colon) *colon = '\0';
-    }
-
-    // Apply the same IPv6 canonicalization to hostOnly so it
-    // matches the form extractHostFromUrl produces on the
-    // Origin/Referer side (zone-ID strip + degenerate reject).
-    if (hostOnly[0] == '[') {
-        char *zone = strchr(hostOnly, '%');
-        char *closeBracket = strchr(hostOnly, ']');
-        if (zone && closeBracket && zone < closeBracket) {
-            *zone = ']';
-            *(zone + 1) = '\0';
-        }
         if (strlen(hostOnly) < 3) {
             ESP_LOGW(TAG, "CSRF: rejecting %s — degenerate Host=%s",
                      uriForLog, myHost);
@@ -1582,29 +1592,9 @@ static bool enforce_same_origin(const char *uriForLog)
         // — first is the original host the browser used).
         char *comma = strchr(xFwdHost, ',');
         if (comma) *comma = '\0';
-        // Lowercase + bracket-aware port-strip, mirroring the Host pipeline above.
+        // Same lowercase + port-strip + zone-strip pipeline as the Host header.
         char xfwdOnly[64] = {0};
-        for (size_t i = 0; xFwdHost[i] != '\0' && i < sizeof(xfwdOnly) - 1; i++)
-        {
-            char c = xFwdHost[i];
-            xfwdOnly[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-        }
-        if (xfwdOnly[0] == '[')
-        {
-            char *closeBracket = strchr(xfwdOnly, ']');
-            if (closeBracket) *(closeBracket + 1) = '\0';
-            char *zone = strchr(xfwdOnly, '%');
-            if (zone && closeBracket && zone < closeBracket)
-            {
-                *zone = ']';
-                *(zone + 1) = '\0';
-            }
-        }
-        else
-        {
-            char *colon = strchr(xfwdOnly, ':');
-            if (colon) *colon = '\0';
-        }
+        normalize_host_header(xFwdHost, xfwdOnly, sizeof(xfwdOnly));
         // Now check Origin/Referer against the proxy-asserted host.
         if (xfwdOnly[0] != '\0')
         {
