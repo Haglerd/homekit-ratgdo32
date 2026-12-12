@@ -2595,6 +2595,27 @@ bool homekit_is_paired()
 /****************************************************************************
  * HomeKit notification functions common to both ESP8266 and ESP32
  */
+#ifdef ESP32
+// HK-FC: mirror an event to the force-close tile so it stays in lockstep with
+// the primary tile. Caller checks forceCloseDoor != nullptr first and passes
+// the tile's characteristic. _u for door states, _b for obstruction.
+static void mirror_to_force_close_u(SpanCharacteristic *c, uint8_t u, const char *what)
+{
+    GDOEvent fc;
+    fc.c = c;
+    fc.value.u = u;
+    queueSendHelper(forceCloseDoor->event_q, fc, what);
+}
+
+static void mirror_to_force_close_b(SpanCharacteristic *c, bool b, const char *what)
+{
+    GDOEvent fc;
+    fc.c = c;
+    fc.value.b = b;
+    queueSendHelper(forceCloseDoor->event_q, fc, what);
+}
+#endif
+
 void notify_homekit_target_door_state_change(GarageDoorTargetState state)
 {
     garage_door.target_state = state;
@@ -2611,12 +2632,7 @@ void notify_homekit_target_door_state_change(GarageDoorTargetState state)
     queueSendHelper(door->event_q, e, "target door");
     // HK-FC: mirror to the second tile so animation stays in lockstep.
     if (forceCloseDoor)
-    {
-        GDOEvent fc;
-        fc.c = forceCloseDoor->target;
-        fc.value.u = (uint8_t)garage_door.target_state;
-        queueSendHelper(forceCloseDoor->event_q, fc, "force-close target door");
-    }
+        mirror_to_force_close_u(forceCloseDoor->target, (uint8_t)garage_door.target_state, "force-close target door");
 #else
     if (!arduino_homekit_get_running_server())
         return;
@@ -2641,12 +2657,7 @@ void notify_homekit_current_door_state_change(GarageDoorCurrentState state)
     queueSendHelper(door->event_q, e, "current door");
     // HK-FC: mirror to the second tile so animation stays in lockstep.
     if (forceCloseDoor)
-    {
-        GDOEvent fc;
-        fc.c = forceCloseDoor->current;
-        fc.value.u = (uint8_t)garage_door.current_state;
-        queueSendHelper(forceCloseDoor->event_q, fc, "force-close current door");
-    }
+        mirror_to_force_close_u(forceCloseDoor->current, (uint8_t)garage_door.current_state, "force-close current door");
 
 #ifdef RATGDO32_DISCO
     // Notify the vehicle presence code that door state is changing
@@ -2733,12 +2744,7 @@ void notify_homekit_obstruction(bool state)
     // HK-FC: mirror obstruction state to the second tile so both flag
     // photo-eye breaks identically.
     if (forceCloseDoor)
-    {
-        GDOEvent fc;
-        fc.c = forceCloseDoor->obstruction;
-        fc.value.b = garage_door.obstructed;
-        queueSendHelper(forceCloseDoor->event_q, fc, "force-close obstruction");
-    }
+        mirror_to_force_close_b(forceCloseDoor->obstruction, garage_door.obstructed, "force-close obstruction");
 #else
     if (!arduino_homekit_get_running_server())
         return;
