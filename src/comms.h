@@ -125,7 +125,3 @@ extern struct DoorHistory closeHistory;
 #define doorHistoryAt(h, n) ((h).duration[((h).count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
 #define openHistoryAt(n) doorHistoryAt(openHistory, n)
 #define closeHistoryAt(n) doorHistoryAt(closeHistory, n)
-// Old names: they share a name with the structs above (issue #226). Kept only
-// until web.cpp uses openHistoryAt/closeHistoryAt; then delete these two.
-#define openHistory(n) openHistoryAt(n)
-#define closeHistory(n) closeHistoryAt(n)
