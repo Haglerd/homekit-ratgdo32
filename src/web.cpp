@@ -1924,8 +1924,9 @@ void handle_everything()
 // Formats one door-history record as a JSON object into loopTaskScratchBuf512
 // and returns that buffer. loopTask-only, like every user of the scratch
 // buffer. h(n) is the n-th most recent duration, the same index maths as the
-// openHistory(n) / closeHistory(n) macros in comms.h.
-static const char *format_door_history(const DoorHistory &h)
+// openHistory(n) / closeHistory(n) macros in comms.h. always_inline keeps the
+// status-JSON path at the stack depth it had with the two blocks inline.
+static inline __attribute__((always_inline)) const char *format_door_history(const DoorHistory &h)
 {
 #define DOOR_HISTORY_AT(n) (h.duration[(h.count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
     snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
