@@ -1395,35 +1395,37 @@ function _hkSetStatus(text, color, clearMs) {
     if (clearMs) setTimeout(() => { el.textContent = ""; el.style.color = ""; }, clearMs);
 }
 
-async function hkRefreshMDNS() {
-    _hkSetStatus("Sending mDNS refresh…", "");
+// Shared body of the three buttons: POST `url` and report in #hkActionStatus.
+// With `dropMsg`, a network error is expected (WiFi cycling) and is shown as
+// that success message instead of a failure.
+async function hkPostAction(url, startMsg, okMsg, dropMsg) {
+    _hkSetStatus(startMsg, "");
     try {
-        const r = await fetch("refreshHomeKitMDNS", { method: "POST" });
-        if (r.ok) _hkSetStatus("Refresh sent — mDNS re-advertised. Check Home app in a few seconds.", "#3a7a3a", 8000);
+        const r = await fetch(url, { method: "POST" });
+        if (r.ok) _hkSetStatus(okMsg, "#3a7a3a", 8000);
         else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) { _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000); }
+    } catch (e) {
+        if (dropMsg) _hkSetStatus(dropMsg, "#3a7a3a", 8000);
+        else _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000);
+    }
+}
+
+async function hkRefreshMDNS() {
+    return hkPostAction("refreshHomeKitMDNS", "Sending mDNS refresh…",
+        "Refresh sent — mDNS re-advertised. Check Home app in a few seconds.");
 }
 
 async function hkReconnect() {
     if (!confirm("Reconnect HomeKit WiFi? This cycles WiFi briefly (no reboot).")) return;
-    _hkSetStatus("Sending reconnect…", "");
-    try {
-        const r = await fetch("reconnectHomeKit", { method: "POST" });
-        if (r.ok) _hkSetStatus("Reconnect sent — WiFi cycling, HomeSpan will re-attach.", "#3a7a3a", 8000);
-        else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) {
-        // HTTP can drop during the cycle — that's expected, treat as success
-        _hkSetStatus("Sent (HTTP dropped during reconnect — expected).", "#3a7a3a", 8000);
-    }
+    // HTTP can drop during the cycle — that's expected, treat as success
+    return hkPostAction("reconnectHomeKit", "Sending reconnect…",
+        "Reconnect sent — WiFi cycling, HomeSpan will re-attach.",
+        "Sent (HTTP dropped during reconnect — expected).");
 }
 
 async function hkDumpState() {
-    _hkSetStatus("Dumping state to log…", "");
-    try {
-        const r = await fetch("dumpHomeKitState", { method: "POST" });
-        if (r.ok) _hkSetStatus("Dump sent — see the System Log / HomeKit tab for output.", "#3a7a3a", 8000);
-        else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) { _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000); }
+    return hkPostAction("dumpHomeKitState", "Dumping state to log…",
+        "Dump sent — see the System Log / HomeKit tab for output.");
 }
 
 async function rebootRATGDO(dialog = true) {
