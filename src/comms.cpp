@@ -3094,7 +3094,7 @@ bool force_close_in_progress()
 // doorCmdPendingAtMs for this command, or logs the drop (rate-limited) and
 // returns true: the caller then sends nothing and returns false.
 // Runs on whichever task called door_command() (HomeSpan, loopTask, esp_timer).
-static bool door_command_debounce_drop(DoorAction action)
+__attribute__((always_inline)) static inline bool door_command_debounce_drop(DoorAction action)
 {
     uint32_t prev = __atomic_load_n(&doorCmdPendingAtMs, __ATOMIC_ACQUIRE);
     const uint32_t nowMs = now_ms_nz();
@@ -3151,7 +3151,7 @@ static bool door_command_debounce_drop(DoorAction action)
 // door_command() send, Sec+1.0/2.0 only: queues the button press, then the
 // release (twice on Sec+1.0), then a Sec+2.0 status request. Returns false
 // as soon as a push fails (the caller then returns false), true after all.
-static bool door_command_send_press_release(DoorAction action)
+__attribute__((always_inline)) static inline bool door_command_send_press_release(DoorAction action)
 {
     // SECURITY1.0/2.0 commands
     PacketData data;
