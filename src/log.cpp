@@ -359,6 +359,146 @@ LOG::LOG()
     msgBuffer->head = 0;
 }
 
+#ifndef ESP8266
+// Helpers for LOG::logToBuffer below. always_inline so the logging path keeps
+// the same single stack frame it had when this code was written inline.
+
+// v24 instrumented mutex take: record the max wait so a wedged
+// SSE-subscriber-induced broadcast block shows in the periodic health log.
+// CAS loop atomic-max — pairs with __atomic_exchange_n reader
+// in homekit_health_log. Plain RMW raced both reader-vs-writer
+// and writer-vs-writer. Diagnostic-only counter so __ATOMIC_RELAXED
+// is sufficient.
+static inline __attribute__((always_inline)) void note_log_mutex_wait(uint32_t mtxT0)
+{
+    uint32_t mtxDt = (uint32_t)(esp_timer_get_time() / 1000ULL) - mtxT0;
+    uint32_t prev = __atomic_load_n(&logMtxMaxWaitMs, __ATOMIC_RELAXED);
+    while (mtxDt > prev &&
+           !__atomic_compare_exchange_n(&logMtxMaxWaitMs, &prev, mtxDt,
+                                        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+    {
+        // prev was updated to the current value by the failed CAS;
+        // re-test against the new reading and try again.
+    }
+}
+
+// log-audit-005 (BOOT-OOM-MDNS recurrence) — REDUX FIX (.78):
+// Some FreeRTOS tasks own the lwIP socket layer themselves; any
+// code path that re-enters lwIP from inside their context
+// (`socket()`, `sendto()`, `connect()`) self-deadlocks or asserts.
+// The lwIP socket API forwards every call as a tcpip-message to
+// `tcpip_thread` and waits for a reply; if the caller IS
+// `tcpip_thread`, the wait is for itself → assert + panic.
+//
+// Reproduction (.77 device, ~30 min uptime, 2026-05-09 02:51-06:13):
+// mDNS's `mdns_mem_calloc` fails to allocate a 176 B inbound packet
+// buffer ("free heap: 136 bytes" at panic). mDNS calls
+// `ESP_LOGE("mdns_networking", "Cannot allocate memory ...")` from
+// inside its UDP receive callback dispatched on `tiT`. Our
+// esp_log_vprintf hook catches it and calls `logToSyslog(outLine)`
+// → `WiFiUDP::beginPacket` → `socket(AF_INET, SOCK_DGRAM, 0)` from
+// inside `tcpip_thread` → `__assert_func` → panic.
+//
+// PR #105 (.71) "fixed" this with `xTaskGetHandle("tiT")` cached
+// on first call. BROKEN: if the very first ESP_LOGx fires before
+// the lwIP TCP/IP task is created (early boot), the cache stores
+// `nullptr`. Subsequent calls FROM tiT then never match the
+// cached `nullptr` (curTask is the real handle), so the gate
+// never fires. The user's .77 device hit this ~13 times overnight.
+//
+// The redux fix uses `pcTaskGetName(curTask)` and string-compares.
+// No caching to get wrong; pcTaskGetName is a TCB pointer-deref
+// (~ns). Names checked: "tiT" (lwIP TCP/IP task), "tcpip_thread"
+// (alternate lwIP name), "wifi" / "sys_evt" (WiFi + esp-netif
+// event tasks), "mdns" (mDNS service task — owns its own RX path
+// and asserts the same way under the OOM→ESP_LOGE→socket() chain).
+//
+// log-audit-006 (.78 recurrence): `.78` panicked once after ~10h46m
+// uptime in task `mdns` at 0x4008EBBC, the same neighborhood as the
+// `.77` `tiT` chain. mDNS's parser fired `ESP_LOGE` from inside its
+// own service task (free heap 276 B) — `mdns` was not in the gated
+// task set. Adding it here. Plus a heap-floor short-circuit below
+// catches any future task we missed: when free heap is below the
+// socket+UDP buffer minimum, `socket()` will fail-or-assert
+// regardless of which task we're on.
+static inline __attribute__((always_inline)) bool log_from_network_task(TaskHandle_t curTask)
+{
+    const char *taskName = curTask ? pcTaskGetName(curTask) : nullptr;
+    return taskName != nullptr && (
+        strcmp(taskName, "tiT")          == 0 ||
+        strcmp(taskName, "tcpip_thread") == 0 ||
+        strcmp(taskName, "wifi")         == 0 ||
+        strcmp(taskName, "sys_evt")      == 0 ||
+        strcmp(taskName, "mdns")         == 0
+    );
+}
+
+// v31.2 audit F3: per-task recursion guard via a small CAS-protected
+// table. v24's single `static volatile TaskHandle_t inFnTask` was a
+// global slot — when task B's set wrote its handle, task A's guard
+// was lost. If A then re-entered (another ESP_LOGx) while B was
+// mid-broadcast, A's presence prevented B's recursion check from
+// finding its own handle on the next broadcast → infinite-recursion
+// vector through clientWriteEx's slow-write ESP_LOGW under exactly
+// the load v24 was deployed to instrument. v31.2 gives each
+// concurrent caller its own slot. Acquire/release ordering prevents
+// reordering of the broadcast/syslog work around the slot writes.
+// LOG_RECURSION_SLOTS = 8 is sized for loopTask + esp_timer +
+// HomeSpan autoPoll + WiFi RX/TX + syslog + spares — more than any
+// realistic concurrent-logger count on this device.
+//
+// v31.3 follow-up (audit F3 review): two-pass scan. Pass 1 walks
+// every slot looking for our own handle (recursion); pass 2 only
+// runs if pass 1 cleared, and claims the first empty slot. The
+// single-pass interleaved version had a slot-leak bug: a recursing
+// task would CAS-claim an empty slot in the early iterations,
+// *then* find its own handle on a later slot and `return` without
+// releasing the just-claimed slot. After enough recursions the
+// entire 8-slot table was permanently held by stale claims and
+// the originating task could never log again. No TOCTOU between
+// the two passes — only the current task can install its own
+// handle, so nothing else can transition slots into the
+// "matches curTask" state in the gap.
+static constexpr size_t LOG_RECURSION_SLOTS = 8;
+static volatile TaskHandle_t inFnTaskTable[LOG_RECURSION_SLOTS] = {0};
+
+// Returns the slot claimed for curTask, or -1 when the caller must skip the
+// broadcast/syslog fan-out (recursion, or table exhausted). The caller
+// releases the slot with a release-store of NULL when done.
+static inline __attribute__((always_inline)) int claim_log_recursion_slot(TaskHandle_t curTask)
+{
+    // Pass 1: full-table recursion check. Must complete before any
+    // claim — see v31.3 comment above.
+    for (size_t i = 0; i < LOG_RECURSION_SLOTS; i++)
+    {
+        if (__atomic_load_n(&inFnTaskTable[i], __ATOMIC_ACQUIRE) == curTask)
+        {
+            // Recursion: this task is already inside the broadcast/syslog
+            // block on a stack frame above us. Calling it again would
+            // walk into the same code that just emitted this ESP_LOGx.
+            return -1;
+        }
+    }
+
+    // Pass 2: claim the first empty slot.
+    int mySlot = -1;
+    for (size_t i = 0; i < LOG_RECURSION_SLOTS; i++)
+    {
+        TaskHandle_t expected = NULL;
+        if (__atomic_compare_exchange_n(&inFnTaskTable[i], &expected, curTask,
+                                        false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+        {
+            mySlot = (int)i;
+            break;
+        }
+    }
+    // mySlot < 0: table exhausted (>8 concurrent loggers) — the caller drops
+    // the fan-out silently rather than risk recursion. Extremely unlikely on
+    // this device's task set.
+    return mySlot;
+}
+#endif
+
 void LOG::logToBuffer(const char *fmt, va_list args)
 {
     // v37: post-panic gate. Once panic_handler has snapshotted
@@ -393,19 +533,7 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     TAKE_MUTEX();
 #endif
 #ifndef ESP8266
-    uint32_t mtxDt = (uint32_t)(esp_timer_get_time() / 1000ULL) - mtxT0;
-    // CAS loop atomic-max — pairs with __atomic_exchange_n reader
-    // in homekit_health_log. Plain RMW raced both reader-vs-writer
-    // and writer-vs-writer. Diagnostic-only counter so __ATOMIC_RELAXED
-    // is sufficient.
-    uint32_t prev = __atomic_load_n(&logMtxMaxWaitMs, __ATOMIC_RELAXED);
-    while (mtxDt > prev &&
-           !__atomic_compare_exchange_n(&logMtxMaxWaitMs, &prev, mtxDt,
-                                        false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
-    {
-        // prev was updated to the current value by the failed CAS;
-        // re-test against the new reading and try again.
-    }
+    note_log_mutex_wait(mtxT0);
 #endif
     // parse the format string into lineBuffer
     vsnprintf(lineBuffer, LINE_BUFFER_SIZE, fmt, args);
@@ -489,32 +617,6 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     outLine[sizeof(outLine) - 1] = '\0';
     GIVE_MUTEX();
 
-    // v31.2 audit F3: per-task recursion guard via a small CAS-protected
-    // table. v24's single `static volatile TaskHandle_t inFnTask` was a
-    // global slot — when task B's set wrote its handle, task A's guard
-    // was lost. If A then re-entered (another ESP_LOGx) while B was
-    // mid-broadcast, A's presence prevented B's recursion check from
-    // finding its own handle on the next broadcast → infinite-recursion
-    // vector through clientWriteEx's slow-write ESP_LOGW under exactly
-    // the load v24 was deployed to instrument. v31.2 gives each
-    // concurrent caller its own slot. Acquire/release ordering prevents
-    // reordering of the broadcast/syslog work around the slot writes.
-    // LOG_RECURSION_SLOTS = 8 is sized for loopTask + esp_timer +
-    // HomeSpan autoPoll + WiFi RX/TX + syslog + spares — more than any
-    // realistic concurrent-logger count on this device.
-    //
-    // v31.3 follow-up (audit F3 review): two-pass scan. Pass 1 walks
-    // every slot looking for our own handle (recursion); pass 2 only
-    // runs if pass 1 cleared, and claims the first empty slot. The
-    // single-pass interleaved version had a slot-leak bug: a recursing
-    // task would CAS-claim an empty slot in the early iterations,
-    // *then* find its own handle on a later slot and `return` without
-    // releasing the just-claimed slot. After enough recursions the
-    // entire 8-slot table was permanently held by stale claims and
-    // the originating task could never log again. No TOCTOU between
-    // the two passes — only the current task can install its own
-    // handle, so nothing else can transition slots into the
-    // "matches curTask" state in the gap.
 #ifndef ESP8266
     // v43 (audit W21): the recursion-guard slot table uses ESP-IDF /
     // FreeRTOS APIs (`TaskHandle_t`, `xTaskGetCurrentTaskHandle`,
@@ -526,58 +628,10 @@ void LOG::logToBuffer(const char *fmt, va_list args)
     // itself across two distinct frames in the way the ESP32 case
     // guards against, so the ESP8266 branch can broadcast/syslog
     // directly with no recursion guard.
-    static constexpr size_t LOG_RECURSION_SLOTS = 8;
-    static volatile TaskHandle_t inFnTaskTable[LOG_RECURSION_SLOTS] = {0};
-
     TaskHandle_t curTask = xTaskGetCurrentTaskHandle();
 
-    // log-audit-005 (BOOT-OOM-MDNS recurrence) — REDUX FIX (.78):
-    // Some FreeRTOS tasks own the lwIP socket layer themselves; any
-    // code path that re-enters lwIP from inside their context
-    // (`socket()`, `sendto()`, `connect()`) self-deadlocks or asserts.
-    // The lwIP socket API forwards every call as a tcpip-message to
-    // `tcpip_thread` and waits for a reply; if the caller IS
-    // `tcpip_thread`, the wait is for itself → assert + panic.
-    //
-    // Reproduction (.77 device, ~30 min uptime, 2026-05-09 02:51-06:13):
-    // mDNS's `mdns_mem_calloc` fails to allocate a 176 B inbound packet
-    // buffer ("free heap: 136 bytes" at panic). mDNS calls
-    // `ESP_LOGE("mdns_networking", "Cannot allocate memory ...")` from
-    // inside its UDP receive callback dispatched on `tiT`. Our
-    // esp_log_vprintf hook catches it and calls `logToSyslog(outLine)`
-    // → `WiFiUDP::beginPacket` → `socket(AF_INET, SOCK_DGRAM, 0)` from
-    // inside `tcpip_thread` → `__assert_func` → panic.
-    //
-    // PR #105 (.71) "fixed" this with `xTaskGetHandle("tiT")` cached
-    // on first call. BROKEN: if the very first ESP_LOGx fires before
-    // the lwIP TCP/IP task is created (early boot), the cache stores
-    // `nullptr`. Subsequent calls FROM tiT then never match the
-    // cached `nullptr` (curTask is the real handle), so the gate
-    // never fires. The user's .77 device hit this ~13 times overnight.
-    //
-    // The redux fix uses `pcTaskGetName(curTask)` and string-compares.
-    // No caching to get wrong; pcTaskGetName is a TCB pointer-deref
-    // (~ns). Names checked: "tiT" (lwIP TCP/IP task), "tcpip_thread"
-    // (alternate lwIP name), "wifi" / "sys_evt" (WiFi + esp-netif
-    // event tasks), "mdns" (mDNS service task — owns its own RX path
-    // and asserts the same way under the OOM→ESP_LOGE→socket() chain).
-    //
-    // log-audit-006 (.78 recurrence): `.78` panicked once after ~10h46m
-    // uptime in task `mdns` at 0x4008EBBC, the same neighborhood as the
-    // `.77` `tiT` chain. mDNS's parser fired `ESP_LOGE` from inside its
-    // own service task (free heap 276 B) — `mdns` was not in the gated
-    // task set. Adding it here. Plus a heap-floor short-circuit below
-    // catches any future task we missed: when free heap is below the
-    // socket+UDP buffer minimum, `socket()` will fail-or-assert
-    // regardless of which task we're on.
-    const char *taskName = curTask ? pcTaskGetName(curTask) : nullptr;
-    const bool fromNetworkTask = taskName != nullptr && (
-        strcmp(taskName, "tiT")          == 0 ||
-        strcmp(taskName, "tcpip_thread") == 0 ||
-        strcmp(taskName, "wifi")         == 0 ||
-        strcmp(taskName, "sys_evt")      == 0 ||
-        strcmp(taskName, "mdns")         == 0
-    );
+    // Network fan-out gate; see log_from_network_task() for the history.
+    const bool fromNetworkTask = log_from_network_task(curTask);
     // Defense-in-depth: even on a non-gated task, attempting to open
     // a UDP socket needs ~1 KB of heap for the lwIP control block +
     // pbuf. Below ~4 KB we're in the danger zone where `socket()` /
@@ -598,38 +652,10 @@ void LOG::logToBuffer(const char *fmt, va_list args)
         return;
     }
 
-    // Pass 1: full-table recursion check. Must complete before any
-    // claim — see v31.3 comment above.
-    for (size_t i = 0; i < LOG_RECURSION_SLOTS; i++)
-    {
-        if (__atomic_load_n(&inFnTaskTable[i], __ATOMIC_ACQUIRE) == curTask)
-        {
-            // Recursion: this task is already inside the broadcast/syslog
-            // block on a stack frame above us. Calling it again would
-            // walk into the same code that just emitted this ESP_LOGx.
-            return;
-        }
-    }
-
-    // Pass 2: claim the first empty slot.
-    int mySlot = -1;
-    for (size_t i = 0; i < LOG_RECURSION_SLOTS; i++)
-    {
-        TaskHandle_t expected = NULL;
-        if (__atomic_compare_exchange_n(&inFnTaskTable[i], &expected, curTask,
-                                        false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-        {
-            mySlot = (int)i;
-            break;
-        }
-    }
+    // Per-task recursion guard; see claim_log_recursion_slot().
+    const int mySlot = claim_log_recursion_slot(curTask);
     if (mySlot < 0)
-    {
-        // Table exhausted (>8 concurrent loggers) — drop silently
-        // rather than risk recursion. Extremely unlikely on this
-        // device's task set.
         return;
-    }
 
     SSEBroadcastState(outLine, LOG_MESSAGE);
     logToSyslog(outLine);
