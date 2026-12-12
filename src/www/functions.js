@@ -26,27 +26,9 @@ var versionCheckedOnce = false;
 var serverUptimeBaseline = 0;   // last device-reported upTime in ms
 var serverUptimeAnchorMs = 0;   // local Date.now() when baseline was set
 var localUptimeTicker = undefined; // setInterval handle, started once
-// v28: persist UUID across page reloads — see logs.js for full
-// rationale (foundExisting branch reuses slot instead of leaking).
-// Fallback to a fresh per-load UUID if localStorage is blocked
-// (private/incognito mode).
-const clientUUID = (function() {
-    try {
-        const KEY = 'ratgdo-home-uuid';
-        let id = localStorage.getItem(KEY);
-        if (!id) {
-            id = uuidv4();
-            localStorage.setItem(KEY, id);
-        }
-        return id;
-    } catch (e) {
-        return uuidv4();
-    }
-})();
-// v28: best-effort slot release on page unload — see logs.js for rationale.
-window.addEventListener('beforeunload', () => {
-    try { navigator.sendBeacon('rest/events/unsubscribe?id=' + clientUUID); } catch (e) {}
-});
+// v28: persisted SSE client UUID + unload beacon; see initClientUUID() in
+// common.js, which index.html loads before this file.
+const clientUUID = initClientUUID('ratgdo-home-uuid');
 var rebootSeconds = 10;         // How long to wait before reloading page after reboot
 var setGDOcmds = {              // setGDO commands that are not sent from server nor exist in HTML
     credentials: "",

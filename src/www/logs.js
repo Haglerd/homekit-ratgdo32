@@ -8,42 +8,9 @@
 // Global vars...
 var evtSource = undefined;      // for Server Sent Events (SSE)
 var msgJson = undefined;        // for status
-// v27: persist the SSE client UUID in localStorage so a page reload
-// reuses the same subscription slot instead of leaking the previous one.
-// Pre-v27, every reload allocated a fresh UUID + slot; with the firmware
-// orphan sweep on a 15s pre-handshake / 120s idle timeout, you could
-// fill all 8 SSE_MAX_CHANNELS by reloading logs.html ~6 times in 15s.
-// uuidv4 comes from common.js, which logs.html loads before this file.
-const clientUUID = (function () {
-    try {
-        const KEY = 'ratgdo-logs-uuid';
-        let id = localStorage.getItem(KEY);
-        if (!id) {
-            id = uuidv4();
-            localStorage.setItem(KEY, id);
-        }
-        return id;
-    } catch (e) {
-        // Storage blocked (private browsing on iOS Safari, restrictive
-        // tracking-prevention modes). Fall back to a per-session UUID —
-        // not ideal, but the firmware sweep still catches the leak.
-        return uuidv4();
-    }
-})();
-// v27: best-effort cleanup. Browser releases the SSE slot on page-unload
-// without waiting for the firmware orphan sweep timeout. sendBeacon does
-// not block navigation and survives backgrounding on most browsers; on
-// the ones it doesn't (mobile Safari background tabs), the firmware
-// sweep is the safety net. No CSRF token: sendBeacon can't set custom
-// headers, and the endpoint is intentionally unauthenticated (worst
-// case is closing your own session early).
-window.addEventListener('beforeunload', () => {
-    try {
-        navigator.sendBeacon('rest/events/unsubscribe?id=' + clientUUID);
-    } catch (e) {
-        // sendBeacon unsupported — orphan sweep will catch it
-    }
-});
+// v27: persisted SSE client UUID + unload beacon; see initClientUUID() in
+// common.js, which logs.html loads before this file.
+const clientUUID = initClientUUID('ratgdo-logs-uuid');
 var sysLogLoaded = false;
 var tmpLogMsgs = [];
 // v51: lightweight /showlog poll as a fallback to SSE. Even when SSE is

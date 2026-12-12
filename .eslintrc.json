@@ -7,7 +7,7 @@
     "confirmPW": "readonly",
     "QRCode": "readonly",
     "marked": "readonly",
-    "uuidv4": "readonly"
+    "initClientUUID": "readonly"
   },
   "rules": {
     "no-duplicate-case": "error",
