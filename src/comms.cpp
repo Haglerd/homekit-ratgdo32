@@ -992,9 +992,9 @@ void setup_comms()
         garage_door.closeDuration = (doorMedian(closeHistory.duration, std::min(closeHistory.count, DOOR_MAX_HISTORY)) + 500) / 1000; // round up/down to closest second
     }
     ESP_LOGI(TAG, "Door open history (%d):  %lums, %lums, %lums, %lums, %lums, %lums; Median: %dsecs", openHistory.count,
-             openHistory(1), openHistory(2), openHistory(3), openHistory(4), openHistory(5), openHistory(6), garage_door.openDuration);
+             openHistoryAt(1), openHistoryAt(2), openHistoryAt(3), openHistoryAt(4), openHistoryAt(5), openHistoryAt(6), garage_door.openDuration);
     ESP_LOGI(TAG, "Door close history (%d): %lums, %lums, %lums, %lums, %lums, %lums; Median: %dsecs", closeHistory.count,
-             closeHistory(1), closeHistory(2), closeHistory(3), closeHistory(4), closeHistory(5), closeHistory(6), garage_door.closeDuration);
+             closeHistoryAt(1), closeHistoryAt(2), closeHistoryAt(3), closeHistoryAt(4), closeHistoryAt(5), closeHistoryAt(6), garage_door.closeDuration);
 
     // v31: seed the Ticker-safe auto-close config cache before the
     // first tick fires. After this, checkAutoClose reads from the
@@ -1334,7 +1334,7 @@ void update_door_state(GarageDoorCurrentState current_state)
             uint32_t median = doorMedian(openHistory.duration, std::min(openHistory.count, DOOR_MAX_HISTORY));
             garage_door.openDuration = (median + 500) / 1000; // round up/down to closest second
             ESP_LOGI(TAG, "Door open duration: %lums, History: %lums, %lums, %lums, %lums, %lums; Median: %lums (%s)",
-                     duration, openHistory(2), openHistory(3), openHistory(4), openHistory(5), openHistory(6),
+                     duration, openHistoryAt(2), openHistoryAt(3), openHistoryAt(4), openHistoryAt(5), openHistoryAt(6),
                      median, timeString());
             write_door_data(nvram_open_history, &openHistory, sizeof(openHistory));
         }
@@ -1358,7 +1358,7 @@ void update_door_state(GarageDoorCurrentState current_state)
             uint32_t median = doorMedian(closeHistory.duration, std::min(closeHistory.count, DOOR_MAX_HISTORY));
             garage_door.closeDuration = (median + 500) / 1000; // round up/down to closest second
             ESP_LOGI(TAG, "Door close duration: %lums, History: %lums, %lums, %lums, %lums, %lums; Median: %lums (%s)",
-                     duration, closeHistory(2), closeHistory(3), closeHistory(4), closeHistory(5), closeHistory(6),
+                     duration, closeHistoryAt(2), closeHistoryAt(3), closeHistoryAt(4), closeHistoryAt(5), closeHistoryAt(6),
                      median, timeString());
             write_door_data(nvram_close_history, &closeHistory, sizeof(closeHistory));
         }
