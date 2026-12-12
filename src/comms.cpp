@@ -3201,6 +3201,65 @@ static bool door_command_debounce_drop(DoorAction action)
     return false;
 }
 
+// door_command() send, Sec+1.0/2.0 only: queues the button press, then the
+// release (twice on Sec+1.0), then a Sec+2.0 status request. Returns false
+// as soon as a push fails (the caller then returns false), true after all.
+static bool door_command_send_press_release(DoorAction action)
+{
+    // SECURITY1.0/2.0 commands
+    PacketData data;
+    data.type = PacketDataType::DoorAction;
+    data.value.door_action.action = action;
+    data.value.door_action.pressed = true;
+    if (doorControlType == 1)
+        data.value.cmd = secplus1Codes::DoorButtonPress;
+    data.value.door_action.id = 1;
+
+    Packet pkt = Packet(PacketCommand::DoorAction, data, id_code);
+    PacketAction pkt_ac = {pkt, false, 0};
+    if (!txQueuePush(&pkt_ac))
+    {
+        ESP_LOGE(TAG, "packet queue full, dropping door command pressed pkt");
+        // Nothing went out: release the debounce so the user's retry is not blocked.
+        // (If a later release push fails we keep it: a press already went out.)
+        __atomic_store_n(&doorCmdPendingAtMs, 0u, __ATOMIC_RELEASE);
+        return false;
+    }
+
+    /* Removing this section as testing with 398LM (a 0x37 wall panel) was never successful.
+    if (is_0x37_panel && (garage_door.current_state == GarageDoorCurrentState::CURR_CLOSED ||
+                          garage_door.current_state == GarageDoorCurrentState::CURR_OPEN ||
+                          garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED))
+    {
+        // Anticipate that the door is about to start moving
+        door_moving = true;
+    }
+    */
+
+    // do button release
+    pkt_ac.pkt.m_data.value.door_action.pressed = false;
+    if (doorControlType == 1)
+        pkt_ac.pkt.m_data.value.cmd = secplus1Codes::DoorButtonRelease;
+    pkt_ac.inc_counter = true;
+    if (!txQueuePush(&pkt_ac))
+    {
+        ESP_LOGE(TAG, "packet queue full, dropping door command release pkt");
+        return false;
+    }
+
+    // if sec+1.0, repeat the release
+    if (doorControlType == 1)
+    {
+        if (!txQueuePush(&pkt_ac))
+        {
+            ESP_LOGE(TAG, "packet queue full, dropping door command release pkt");
+            return false;
+        }
+    }
+    send_get_status();
+    return true;
+}
+
 bool door_command(DoorAction action)
 {
     // Sec+1.0: for the first ~15 s after boot we listen for a real digital
@@ -3239,57 +3298,8 @@ bool door_command(DoorAction action)
             release_unreleased_fc_press("before open/stop command");
         }
 
-        // SECURITY1.0/2.0 commands
-        PacketData data;
-        data.type = PacketDataType::DoorAction;
-        data.value.door_action.action = action;
-        data.value.door_action.pressed = true;
-        if (doorControlType == 1)
-            data.value.cmd = secplus1Codes::DoorButtonPress;
-        data.value.door_action.id = 1;
-
-        Packet pkt = Packet(PacketCommand::DoorAction, data, id_code);
-        PacketAction pkt_ac = {pkt, false, 0};
-        if (!txQueuePush(&pkt_ac))
-        {
-            ESP_LOGE(TAG, "packet queue full, dropping door command pressed pkt");
-            // Nothing went out: release the debounce so the user's retry is not blocked.
-            // (If a later release push fails we keep it: a press already went out.)
-            __atomic_store_n(&doorCmdPendingAtMs, 0u, __ATOMIC_RELEASE);
+        if (!door_command_send_press_release(action))
             return false;
-        }
-
-        /* Removing this section as testing with 398LM (a 0x37 wall panel) was never successful.
-        if (is_0x37_panel && (garage_door.current_state == GarageDoorCurrentState::CURR_CLOSED ||
-                              garage_door.current_state == GarageDoorCurrentState::CURR_OPEN ||
-                              garage_door.current_state == GarageDoorCurrentState::CURR_STOPPED))
-        {
-            // Anticipate that the door is about to start moving
-            door_moving = true;
-        }
-        */
-
-        // do button release
-        pkt_ac.pkt.m_data.value.door_action.pressed = false;
-        if (doorControlType == 1)
-            pkt_ac.pkt.m_data.value.cmd = secplus1Codes::DoorButtonRelease;
-        pkt_ac.inc_counter = true;
-        if (!txQueuePush(&pkt_ac))
-        {
-            ESP_LOGE(TAG, "packet queue full, dropping door command release pkt");
-            return false;
-        }
-
-        // if sec+1.0, repeat the release
-        if (doorControlType == 1)
-        {
-            if (!txQueuePush(&pkt_ac))
-            {
-                ESP_LOGE(TAG, "packet queue full, dropping door command release pkt");
-                return false;
-            }
-        }
-        send_get_status();
     }
     else
     {
