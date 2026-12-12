@@ -3844,8 +3844,14 @@ void _setUpdaterError()
     ESP_LOGE(TAG, "Update error: %s", str.c_str());
 }
 
+// Set when an authenticated upload's file part reaches UPLOAD_FILE_END;
+// handle_update reads and clears it on every call. loopTask-only.
+static bool otaFilePartFinished = false;
+
 void handle_update()
 {
+    const bool filePartFinished = otaFilePartFinished;
+    otaFilePartFinished = false;
     bool verify = !strcmp(server.arg("action").c_str(), "verify");
 
     server.sendHeader(F("Access-Control-Allow-Headers"), "*");
@@ -3872,6 +3878,14 @@ void handle_update()
         firmwareUpdateSub = NULL;
         // Don't reboot, user/client must explicitly request reboot.
         server.send_P(200, type_txt, PSTR("Upload Success.\n"));
+    }
+    else if (!filePartFinished)
+    {
+        // No query string args and no firmware arrived: a POST that was not a
+        // multipart upload (raw body, or none) or had no file part. Taking the
+        // legacy branch below for it restarted the device.
+        ESP_LOGE(TAG, "Firmware update request without a firmware upload, not rebooting");
+        server.send_P(400, type_txt, PSTR("400: Bad Request, no firmware uploaded\n"));
     }
     else
     {
@@ -3909,6 +3923,7 @@ void handle_firmware_upload()
     if (upload.status == UPLOAD_FILE_START)
     {
         _updaterError.clear();
+        otaFilePartFinished = false;
 
 #ifdef ESP8266
         _authenticatedUpdate = !userConfig->getPasswordRequired() || server.authenticateDigest(userConfig->getwwwUsername(), userConfig->getwwwCredentials());
@@ -4071,6 +4086,7 @@ void handle_firmware_upload()
     }
     else if (_authenticatedUpdate && upload.status == UPLOAD_FILE_END && !_updaterError.length())
     {
+        otaFilePartFinished = true;
         // v43 (audit W30): dropped Serial.print("\n") that closed the
         // dropped progress-dots line.
         if (!verify)
