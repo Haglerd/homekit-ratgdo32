@@ -454,7 +454,7 @@ void connectionCallback(int count)
     // not in our regular loop.
     setup_comms();
 #endif
-    wifi_got_ip = true;
+    __atomic_store_n(&wifi_got_ip, true, __ATOMIC_RELEASE);
     notify_new_ipv4_address();
 }
 

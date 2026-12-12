@@ -300,7 +300,7 @@ void loop()
     static bool setup_after_IP_done = false;
 
     // Some initialization is postponed until after we have an IP address
-    if (!setup_after_IP_done && wifi_got_ip && !softAPmode)
+    if (!setup_after_IP_done && __atomic_load_n(&wifi_got_ip, __ATOMIC_ACQUIRE) && !softAPmode)
     {
         if (strlen(userConfig->getTimeZone()) == 0)
         {
