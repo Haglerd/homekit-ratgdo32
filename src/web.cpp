@@ -2496,50 +2496,87 @@ bool helperGarageLockState(const std::string &key, const char *value, configSett
     return true;
 }
 
+// Field finder for the small JSON payloads of the credentials and
+// updateUnderway settings. Very basic parsing, not using library functions to
+// save memory: strstr for the key, strchr for the ':' after it, and for a
+// string value strchr for the opening and closing '"'. Every strchr() is
+// checked, since a malformed (but authenticated) POST may lack a delimiter.
+// Returns how far it got; on JSON_FIELD_OK *val is the value start and, for a
+// string, *end its closing quote. Nothing is written, so a caller can check
+// every field before terminating any of them.
+enum JsonFieldStage : uint8_t
+{
+    JSON_FIELD_NO_KEY = 0,
+    JSON_FIELD_NO_COLON,
+    JSON_FIELD_NO_OPEN_QUOTE,
+    JSON_FIELD_NO_CLOSE_QUOTE,
+    JSON_FIELD_OK,
+};
+static JsonFieldStage find_json_field(const char *json, const char *key, bool isString, const char **val, char **end)
+{
+    const char *p = strstr(json, key);
+    if (!p)
+        return JSON_FIELD_NO_KEY;
+    // find the colon after the key string
+    if (!(p = strchr(p, ':')))
+        return JSON_FIELD_NO_COLON;
+    p++;
+    if (isString)
+    {
+        // for strings find the opening double quote
+        if (!(p = strchr(p, '"')))
+            return JSON_FIELD_NO_OPEN_QUOTE;
+        p++;
+        // and the closing one, where the caller null terminates.
+        if (!(*end = strchr(p, '"')))
+            return JSON_FIELD_NO_CLOSE_QUOTE;
+    }
+    *val = p;
+    return JSON_FIELD_OK;
+}
+
+// `reached` is the lowest stage over all of a payload's fields. A missing key
+// fails quietly; a missing delimiter logs which one, naming the payload.
+static bool json_fields_ok(JsonFieldStage reached, const char *payload)
+{
+    switch (reached)
+    {
+    case JSON_FIELD_NO_KEY:
+        return false;
+    case JSON_FIELD_NO_COLON:
+        ESP_LOGW(TAG, "Malformed %s payload (missing ':')", payload);
+        return false;
+    case JSON_FIELD_NO_OPEN_QUOTE:
+        ESP_LOGW(TAG, "Malformed %s payload (missing opening '\"')", payload);
+        return false;
+    case JSON_FIELD_NO_CLOSE_QUOTE:
+        ESP_LOGW(TAG, "Malformed %s payload (missing closing '\"')", payload);
+        return false;
+    default:
+        return true;
+    }
+}
+
+static inline JsonFieldStage json_stage_min(JsonFieldStage a, JsonFieldStage b)
+{
+    return (a < b) ? a : b;
+}
+
 bool helperCredentials(const std::string &key, const char *value, configSetting *action)
 {
-    const char *newUsername = strstr(value, "username");
-    const char *newCredentials = strstr(value, "credentials");
-    const char *newPassword = strstr(value, "password");
-    if (!(newUsername && newCredentials && newPassword))
-        return false;
-
     // JSON string passed in.
-    // Very basic parsing, not using library functions to save memory.
-    // Each strchr() may return NULL if the expected delimiter is missing
-    // from a malformed (but authenticated) POST; guard every result before
-    // dereferencing to avoid a NULL+1 deref / write-to-0x1 crash.
-    // find the colon after the key string
-    if (!(newUsername = strchr(newUsername, ':')) ||
-        !(newCredentials = strchr(newCredentials, ':')) ||
-        !(newPassword = strchr(newPassword, ':')))
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing ':')");
+    const char *newUsername = nullptr;
+    const char *newCredentials = nullptr;
+    const char *newPassword = nullptr;
+    char *endUsername = nullptr;
+    char *endCredentials = nullptr;
+    char *endPassword = nullptr;
+    JsonFieldStage reached = find_json_field(value, "username", true, &newUsername, &endUsername);
+    reached = json_stage_min(reached, find_json_field(value, "credentials", true, &newCredentials, &endCredentials));
+    reached = json_stage_min(reached, find_json_field(value, "password", true, &newPassword, &endPassword));
+    if (!json_fields_ok(reached, "credentials"))
         return false;
-    }
-    newUsername++;
-    newCredentials++;
-    newPassword++;
-    // for strings find the opening double quote
-    if (!(newUsername = strchr(newUsername, '"')) ||
-        !(newCredentials = strchr(newCredentials, '"')) ||
-        !(newPassword = strchr(newPassword, '"')))
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing opening '\"')");
-        return false;
-    }
-    newUsername++;
-    newCredentials++;
-    newPassword++;
     // null terminate the strings (at closing quote).
-    char *endUsername = strchr(newUsername, '"');
-    char *endCredentials = strchr(newCredentials, '"');
-    char *endPassword = strchr(newPassword, '"');
-    if (!endUsername || !endCredentials || !endPassword)
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing closing '\"')");
-        return false;
-    }
     *endUsername = (char)0;
     *endCredentials = (char)0;
     *endPassword = (char)0;
@@ -2559,45 +2596,18 @@ bool helperUpdateUnderway(const std::string &key, const char *value, configSetti
 {
     firmwareSize = 0;
     firmwareUpdateSub = NULL;
-    const char *md5 = strstr(value, "md5");
-    const char *size = strstr(value, "size");
-    const char *uuid = strstr(value, "uuid");
-
-    if (!(md5 && size && uuid))
+    // JSON string passed in; size is a number, md5 and uuid are strings.
+    const char *md5 = nullptr;
+    const char *size = nullptr;
+    const char *uuid = nullptr;
+    char *endMd5 = nullptr;
+    char *endUuid = nullptr;
+    JsonFieldStage reached = find_json_field(value, "md5", true, &md5, &endMd5);
+    reached = json_stage_min(reached, find_json_field(value, "size", false, &size, nullptr));
+    reached = json_stage_min(reached, find_json_field(value, "uuid", true, &uuid, &endUuid));
+    if (!json_fields_ok(reached, "updateUnderway"))
         return false;
-
-    // JSON string of passed in.
-    // Very basic parsing, not using library functions to save memory.
-    // Each strchr() may return NULL on malformed JSON; guard every result
-    // before dereferencing to avoid a NULL+1 deref / write-to-0x1 crash.
-    // find the colon after the key string
-    if (!(md5 = strchr(md5, ':')) ||
-        !(size = strchr(size, ':')) ||
-        !(uuid = strchr(uuid, ':')))
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing ':')");
-        return false;
-    }
-    md5++;
-    size++;
-    uuid++;
-    // for strings find the opening double quote
-    if (!(md5 = strchr(md5, '"')) ||
-        !(uuid = strchr(uuid, '"')))
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing opening '\"')");
-        return false;
-    }
-    md5++;
-    uuid++;
     // null terminate the strings (at closing quote).
-    char *endMd5 = strchr(md5, '"');
-    char *endUuid = strchr(uuid, '"');
-    if (!endMd5 || !endUuid)
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing closing '\"')");
-        return false;
-    }
     *endMd5 = (char)0;
     *endUuid = (char)0;
     // ESP_LOGI(TAG,"MD5: %s, UUID: %s, Size: %d", md5, uuid, atoi(size));
