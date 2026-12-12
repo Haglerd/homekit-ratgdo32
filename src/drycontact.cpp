@@ -24,13 +24,6 @@ static const char *TAG = "ratgdo-drycontact";
 
 static bool drycontact_setup_done = false;
 
-void onOpenSwitchPress();
-void onCloseSwitchPress();
-void onLightSwitchPress();
-void onOpenSwitchRelease();
-void onCloseSwitchRelease();
-void onLightSwitchRelease();
-
 // Define OneButton objects for open/close pins
 OneButton buttonOpen(DRY_CONTACT_OPEN_PIN, true, true); // Active low, with internal pull-up
 OneButton buttonClose(DRY_CONTACT_CLOSE_PIN, true, true);
@@ -41,6 +34,15 @@ bool dryContactLightToggle = false;
 bool previousDryContactDoorOpen = false;
 bool previousDryContactDoorClose = false;
 bool previousDryContactLightToggle = false;
+
+/*************************** DRY CONTACT CONTROL OF DOOR ***************************/
+// OneButton press / long-press-stop callback body for every dry-contact input:
+// set or clear the input's flag and log "<input> switch pressed|released".
+static void dry_contact_edge(bool &flag, bool pressed, const char *input)
+{
+    flag = pressed;
+    ESP_LOGI(TAG, "%s switch %s", input, pressed ? "pressed" : "released");
+}
 
 void setup_drycontact()
 {
@@ -61,12 +63,12 @@ void setup_drycontact()
     buttonLight.setDebounceMs(userConfig->getDCDebounceDuration());
 
     // Attach OneButton handlers
-    buttonOpen.attachPress(onOpenSwitchPress);
-    buttonClose.attachPress(onCloseSwitchPress);
-    buttonLight.attachPress(onLightSwitchPress);;
-    buttonOpen.attachLongPressStop(onOpenSwitchRelease);
-    buttonClose.attachLongPressStop(onCloseSwitchRelease);
-    buttonLight.attachLongPressStop(onLightSwitchRelease);
+    buttonOpen.attachPress([]() { dry_contact_edge(dryContactDoorOpen, true, "Open"); });
+    buttonClose.attachPress([]() { dry_contact_edge(dryContactDoorClose, true, "Close"); });
+    buttonLight.attachPress([]() { dry_contact_edge(dryContactLightToggle, true, "Light Toggle"); });
+    buttonOpen.attachLongPressStop([]() { dry_contact_edge(dryContactDoorOpen, false, "Open"); });
+    buttonClose.attachLongPressStop([]() { dry_contact_edge(dryContactDoorClose, false, "Close"); });
+    buttonLight.attachLongPressStop([]() { dry_contact_edge(dryContactLightToggle, false, "Light Toggle"); });
 
     drycontact_setup_done = true;
 }
@@ -141,44 +143,6 @@ void drycontact_loop()
             dryContactLightToggle = false;
         }
     }
-}
-
-/*************************** DRY CONTACT CONTROL OF DOOR ***************************/
-// Functions for sensing GDO open/closed
-void onOpenSwitchPress()
-{
-    dryContactDoorOpen = true;
-    ESP_LOGI(TAG, "Open switch pressed");
-}
-
-void onCloseSwitchPress()
-{
-    dryContactDoorClose = true;
-    ESP_LOGI(TAG, "Close switch pressed");
-}
-
-void onLightSwitchPress()
-{
-    dryContactLightToggle = true;
-    ESP_LOGI(TAG, "Light Toggle switch pressed");
-}
-
-void onOpenSwitchRelease()
-{
-    dryContactDoorOpen = false;
-    ESP_LOGI(TAG, "Open switch released");
-}
-
-void onCloseSwitchRelease()
-{
-    dryContactDoorClose = false;
-    ESP_LOGI(TAG, "Close switch released");
-}
-
-void onLightSwitchRelease()
-{
-    dryContactLightToggle = false;
-    ESP_LOGI(TAG, "Light Toggle switch released");
 }
 
 #endif // not USE_GDOLIB
