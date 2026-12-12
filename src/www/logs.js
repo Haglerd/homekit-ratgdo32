@@ -313,62 +313,45 @@ function isHomeKitLine(line) {
     return /ratgdo-homekit|HomeKit |HomeSpan|WiFi /i.test(line);
 }
 
-async function reconnectHomeKit() {
+// Shared body of the three HomeKit buttons below: POST `url`, then show
+// `okMsg` or the HTTP failure in #reconnectStatus for 8 s. With `dropMsg`, a
+// network error is expected and shown as that success message instead.
+async function postHomeKitAction(url, okMsg, dropMsg) {
     const status = document.getElementById("reconnectStatus");
-    if (!confirm("Reconnect HomeKit? This cycles WiFi briefly (no reboot).")) return;
     status.textContent = "Sending…";
     try {
-        const res = await fetch("reconnectHomeKit", { method: "POST" });
+        const res = await fetch(url, { method: "POST" });
         if (res.ok) {
-            status.textContent = "OK — WiFi cycling. Watch the log below.";
+            status.textContent = okMsg;
             status.style.color = "#3a7a3a";
         } else {
             status.textContent = `Failed (HTTP ${res.status})`;
             status.style.color = "#a33";
         }
     } catch (e) {
-        // The cycle will briefly drop our HTTP — the request may error;
-        // that's expected. Don't treat a network drop as failure.
-        status.textContent = "Sent (HTTP dropped during reconnect — expected).";
-        status.style.color = "#3a7a3a";
+        if (dropMsg) {
+            status.textContent = dropMsg;
+            status.style.color = "#3a7a3a";
+        } else {
+            status.textContent = `Failed (${e.message || "network error"})`;
+            status.style.color = "#a33";
+        }
     }
     setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
+}
+
+async function reconnectHomeKit() {
+    if (!confirm("Reconnect HomeKit? This cycles WiFi briefly (no reboot).")) return;
+    // The cycle will briefly drop our HTTP — the request may error;
+    // that's expected. Don't treat a network drop as failure.
+    return postHomeKitAction("reconnectHomeKit", "OK — WiFi cycling. Watch the log below.",
+        "Sent (HTTP dropped during reconnect — expected).");
 }
 
 async function refreshHomeKitMDNS() {
-    const status = document.getElementById("reconnectStatus");
-    status.textContent = "Sending…";
-    try {
-        const res = await fetch("refreshHomeKitMDNS", { method: "POST" });
-        if (res.ok) {
-            status.textContent = "OK — mDNS re-advertised. Check Home app in a few seconds.";
-            status.style.color = "#3a7a3a";
-        } else {
-            status.textContent = `Failed (HTTP ${res.status})`;
-            status.style.color = "#a33";
-        }
-    } catch (e) {
-        status.textContent = `Failed (${e.message || "network error"})`;
-        status.style.color = "#a33";
-    }
-    setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
+    return postHomeKitAction("refreshHomeKitMDNS", "OK — mDNS re-advertised. Check Home app in a few seconds.");
 }
 
 async function dumpHomeKitState() {
-    const status = document.getElementById("reconnectStatus");
-    status.textContent = "Sending…";
-    try {
-        const res = await fetch("dumpHomeKitState", { method: "POST" });
-        if (res.ok) {
-            status.textContent = "OK — state dump in the log below (HomeSpan output is multi-line).";
-            status.style.color = "#3a7a3a";
-        } else {
-            status.textContent = `Failed (HTTP ${res.status})`;
-            status.style.color = "#a33";
-        }
-    } catch (e) {
-        status.textContent = `Failed (${e.message || "network error"})`;
-        status.style.color = "#a33";
-    }
-    setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
+    return postHomeKitAction("dumpHomeKitState", "OK — state dump in the log below (HomeSpan output is multi-line).");
 }
