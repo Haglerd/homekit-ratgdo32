@@ -1915,73 +1915,12 @@ bool enable_service_homekit_force_close(int mode)
 #define HOMEKIT_PAIRING_CODE "25102023"
 #define HOMEKIT_PAIRING_CODE_INT ((uint32_t)25102023)
 
-/****************************************************************************
- * Setup HomeKit, HomeSpan version.
- */
-void setup_homekit()
+// setup_homekit() accessory tree: bridge, garage door, then the optional
+// light, force-close tile, motion, vehicle and room-occupancy accessories,
+// in that order (the order of the new Span* calls is the HomeKit database
+// order). Boot only, loopTask.
+static void setup_homekit_accessories()
 {
-    if (homekit_setup_done || softAPmode)
-        return;
-
-    // v31 final: capture loopTask handle here (we're called from
-    // setup() on the Arduino loopTask) so homekit_health_log can
-    // query its stack high-water mark from Ticker context later.
-    loopTaskHandleForHWM = xTaskGetCurrentTaskHandle();
-
-    ESP_LOGI(TAG, "=== Setup HomeKit accessories and services ===");
-
-    // homeSpan.setLogLevel(0); Zero is default (top level messages only), comment out so can be controlled by Improv setup.
-    homeSpan.setSketchVersion(AUTO_VERSION);
-    homeSpan.setHostNameSuffix("");
-    homeSpan.setPortNum(5556);
-    // We will manage LED flashing ourselves
-    // homeSpan.setStatusPin(LED_BUILTIN);
-    homeSpan.enableAutoStartAP();
-    homeSpan.setApFunction(start_soft_ap);
-
-    // Generate a QR Code ID from our MAC address, which should create unique pairing QR codes
-    // for each of multiple devices on a network... although we do have to clip to 4 characters,
-    // so we loose ~2 most significant bits.
-    uint8_t mac[6];
-    Network.macAddress(mac);
-    uint32_t uid = (mac[3] << 16) + (mac[4] << 8) + mac[5];
-    char setupID[6];
-    toBase62(setupID, sizeof(setupID), uid); // always includes leading zeros
-    ESP_LOGI(TAG, "HomeKit pairing QR Code ID: %s", &setupID[1]);
-    HapQR qrCode;
-    strlcpy(qrPayload, qrCode.get(HOMEKIT_PAIRING_CODE_INT, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
-    ESP_LOGI(TAG, "HomeKit QR setup payload: %s", qrPayload);
-    homeSpan.setQRID(&setupID[1]);
-    homeSpan.setPairingCode(HOMEKIT_PAIRING_CODE); // On Oct 25, 2023, Chamberlain announced they were disabling API
-                                         // access for "unauthorized" third parties.
-    homeSpan.setWifiBegin(wifiBegin);
-    homeSpan.setConnectionCallback(connectionCallback);
-    homeSpan.setStatusCallback(statusCallback);
-    // Real-time HomeKit event visibility (helps diagnose "No Response"):
-    //   setPairCallback           — pair/unpair transitions (incl. unexpected unpair)
-    //   setControllerCallback     — controller list changes (pairings added/removed)
-    //   setGetCharacteristicsCallback — fires when iOS reads any characteristic;
-    //                                used to track "last time iOS talked to us"
-    //                                in the periodic health log.
-    homeSpan.setPairCallback(hap_pair_cb);
-    homeSpan.setControllerCallback(hap_controller_change_cb);
-    homeSpan.setGetCharacteristicsCallback(hap_get_characteristics_cb);
-
-    homeSpan.begin(Category::Bridges, device_name, device_name_rfc952, "ratgdo-ESP32");
-
-#ifdef CONFIG_FREERTOS_USE_TRACE_FACILITY
-    new SpanUserCommand('t', "- print FreeRTOS task info", printTaskInfo);
-#endif
-    new SpanUserCommand('l', "- print RATGDO buffered message log", printLogInfo);
-    new SpanUserCommand('d', "<level> - set ESP log level 0(none), 1(error), 2(warn), 3(info), 4(debug), 5(verbose)", setLogLevel);
-#ifdef USE_GDOLIB
-    new SpanUserCommand('m', "<percent> - move door to position between 0(open) and 100 (closed)", testMoveDoor);
-#endif
-#ifdef CRASH_DEBUG
-    new SpanUserCommand('z', "- test function", testDelayFn);
-#endif
-    new SpanUserCommand('C', "switch to RATGDO CLI (and enable Improv WiFi provisioning)", enableImprov);
-
     // Define a bridge (as more than 3 accessories)
     new SpanAccessory(HOMEKIT_AID_BRIDGE);
     new DEV_Info(default_device_name);
@@ -2074,6 +2013,76 @@ void setup_homekit()
 #endif
     // Create a room occupancy sensor if timer for it is greater than 0
     enable_service_homekit_room_occupancy(userConfig->getOccupancyDuration() > 0);
+}
+
+/****************************************************************************
+ * Setup HomeKit, HomeSpan version.
+ */
+void setup_homekit()
+{
+    if (homekit_setup_done || softAPmode)
+        return;
+
+    // v31 final: capture loopTask handle here (we're called from
+    // setup() on the Arduino loopTask) so homekit_health_log can
+    // query its stack high-water mark from Ticker context later.
+    loopTaskHandleForHWM = xTaskGetCurrentTaskHandle();
+
+    ESP_LOGI(TAG, "=== Setup HomeKit accessories and services ===");
+
+    // homeSpan.setLogLevel(0); Zero is default (top level messages only), comment out so can be controlled by Improv setup.
+    homeSpan.setSketchVersion(AUTO_VERSION);
+    homeSpan.setHostNameSuffix("");
+    homeSpan.setPortNum(5556);
+    // We will manage LED flashing ourselves
+    // homeSpan.setStatusPin(LED_BUILTIN);
+    homeSpan.enableAutoStartAP();
+    homeSpan.setApFunction(start_soft_ap);
+
+    // Generate a QR Code ID from our MAC address, which should create unique pairing QR codes
+    // for each of multiple devices on a network... although we do have to clip to 4 characters,
+    // so we loose ~2 most significant bits.
+    uint8_t mac[6];
+    Network.macAddress(mac);
+    uint32_t uid = (mac[3] << 16) + (mac[4] << 8) + mac[5];
+    char setupID[6];
+    toBase62(setupID, sizeof(setupID), uid); // always includes leading zeros
+    ESP_LOGI(TAG, "HomeKit pairing QR Code ID: %s", &setupID[1]);
+    HapQR qrCode;
+    strlcpy(qrPayload, qrCode.get(HOMEKIT_PAIRING_CODE_INT, &setupID[1], (uint8_t)Category::GarageDoorOpeners), sizeof(qrPayload));
+    ESP_LOGI(TAG, "HomeKit QR setup payload: %s", qrPayload);
+    homeSpan.setQRID(&setupID[1]);
+    homeSpan.setPairingCode(HOMEKIT_PAIRING_CODE); // On Oct 25, 2023, Chamberlain announced they were disabling API
+                                         // access for "unauthorized" third parties.
+    homeSpan.setWifiBegin(wifiBegin);
+    homeSpan.setConnectionCallback(connectionCallback);
+    homeSpan.setStatusCallback(statusCallback);
+    // Real-time HomeKit event visibility (helps diagnose "No Response"):
+    //   setPairCallback           — pair/unpair transitions (incl. unexpected unpair)
+    //   setControllerCallback     — controller list changes (pairings added/removed)
+    //   setGetCharacteristicsCallback — fires when iOS reads any characteristic;
+    //                                used to track "last time iOS talked to us"
+    //                                in the periodic health log.
+    homeSpan.setPairCallback(hap_pair_cb);
+    homeSpan.setControllerCallback(hap_controller_change_cb);
+    homeSpan.setGetCharacteristicsCallback(hap_get_characteristics_cb);
+
+    homeSpan.begin(Category::Bridges, device_name, device_name_rfc952, "ratgdo-ESP32");
+
+#ifdef CONFIG_FREERTOS_USE_TRACE_FACILITY
+    new SpanUserCommand('t', "- print FreeRTOS task info", printTaskInfo);
+#endif
+    new SpanUserCommand('l', "- print RATGDO buffered message log", printLogInfo);
+    new SpanUserCommand('d', "<level> - set ESP log level 0(none), 1(error), 2(warn), 3(info), 4(debug), 5(verbose)", setLogLevel);
+#ifdef USE_GDOLIB
+    new SpanUserCommand('m', "<percent> - move door to position between 0(open) and 100 (closed)", testMoveDoor);
+#endif
+#ifdef CRASH_DEBUG
+    new SpanUserCommand('z', "- test function", testDelayFn);
+#endif
+    new SpanUserCommand('C', "switch to RATGDO CLI (and enable Improv WiFi provisioning)", enableImprov);
+
+    setup_homekit_accessories();
 
     // Auto poll starts up a new FreeRTOS task to do the HomeKit comms
     // so no need to handle in our Arduino loop.
