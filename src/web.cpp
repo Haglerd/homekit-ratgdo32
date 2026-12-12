@@ -1401,6 +1401,43 @@ String *ratgdoAuthenticate(HTTPAuthMethod mode, String enteredUsernameOrReq, Str
 // as a hard fail. Returns true to proceed, false (with 403 sent) to
 // reject. Stack-local char buffers — no heap allocations per POST.
 
+// RFC 6874 zone-ID strip for a lowercased IPv6 host that keeps its brackets:
+// "[fe80::1%eth0]..." (or %25eth0) becomes "[fe80::1]". Replacing '%' with ']'
+// and terminating also drops any trailing port past the original ']'.
+// Shared by extractHostFromUrl and normalize_host_header.
+static inline __attribute__((always_inline)) void strip_ipv6_zone(char *host)
+{
+    char *zone = strchr(host, '%');
+    char *closeBracket = strchr(host, ']');
+    if (zone && closeBracket && zone < closeBracket) {
+        *zone = ']';
+        *(zone + 1) = '\0';
+    }
+}
+
+// Host / X-Forwarded-Host pipeline: lowercase `in` into `out` (at most
+// outSize - 1 chars; `out` must arrive zero-filled), then drop the port —
+// after the ']' for a bracketed IPv6 host, at the first ':' otherwise — and
+// strip an IPv6 zone ID. No degenerate-host check here; enforce_same_origin
+// applies that to the Host header only.
+static inline __attribute__((always_inline)) void normalize_host_header(const char *in, char *out, size_t outSize)
+{
+    for (size_t i = 0; in[i] != '\0' && i < outSize - 1; i++) {
+        char c = in[i];
+        out[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    if (out[0] == '[') {
+        // IPv6: keep [...], drop port after the ']'.
+        char *closeBracket = strchr(out, ']');
+        if (closeBracket) *(closeBracket + 1) = '\0';
+        strip_ipv6_zone(out);
+    } else {
+        // IPv4 / hostname: drop port after the ':'.
+        char *colon = strchr(out, ':');
+        if (colon) *colon = '\0';
+    }
+}
+
 // Writes lowercased host (brackets retained for IPv6) to `out`,
 // null-terminated. Returns true on success, false on malformed input
 // (`out[0]` set to '\0'). Bracket-aware: IPv6 hosts include the `[…]`,
@@ -1450,14 +1487,7 @@ static bool extractHostFromUrl(const char *url, char *out, size_t outSize)
     // IPv6 canonicalization: strip RFC 6874 zone-ID (%eth0,
     // %25eth0) and fail-close on degenerate '[]', '[%foo]'.
     if (out[0] == '[') {
-        char *zone = strchr(out, '%');
-        char *closeBracket = strchr(out, ']');
-        if (zone && closeBracket && zone < closeBracket) {
-            // Replace '%' with ']' and terminate — drops zone-ID
-            // and any trailing port portion past the original ']'.
-            *zone = ']';
-            *(zone + 1) = '\0';
-        }
+        strip_ipv6_zone(out);
         // Smallest valid IPv6 bracket form is '[::]' (4 chars).
         // Anything < 3 has no usable host inside.
         if (strlen(out) < 3) {
@@ -1506,32 +1536,12 @@ static bool enforce_same_origin(const char *uriForLog)
         return false;
     }
 
-    // Lowercase + bracket-aware port-strip the Host header.
+    // Lowercase + bracket-aware port-strip + IPv6 zone-ID strip the Host
+    // header, so it matches the form extractHostFromUrl produces on the
+    // Origin/Referer side; then the degenerate reject.
     char hostOnly[64] = {0};
-    for (size_t i = 0; myHost[i] != '\0' && i < sizeof(hostOnly) - 1; i++) {
-        char c = myHost[i];
-        hostOnly[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-    }
+    normalize_host_header(myHost, hostOnly, sizeof(hostOnly));
     if (hostOnly[0] == '[') {
-        // IPv6 Host: keep [...], drop port after the ']'.
-        char *closeBracket = strchr(hostOnly, ']');
-        if (closeBracket) *(closeBracket + 1) = '\0';
-    } else {
-        // IPv4 / hostname: drop port after the ':'.
-        char *colon = strchr(hostOnly, ':');
-        if (colon) *colon = '\0';
-    }
-
-    // Apply the same IPv6 canonicalization to hostOnly so it
-    // matches the form extractHostFromUrl produces on the
-    // Origin/Referer side (zone-ID strip + degenerate reject).
-    if (hostOnly[0] == '[') {
-        char *zone = strchr(hostOnly, '%');
-        char *closeBracket = strchr(hostOnly, ']');
-        if (zone && closeBracket && zone < closeBracket) {
-            *zone = ']';
-            *(zone + 1) = '\0';
-        }
         if (strlen(hostOnly) < 3) {
             ESP_LOGW(TAG, "CSRF: rejecting %s — degenerate Host=%s",
                      uriForLog, myHost);
@@ -1582,29 +1592,9 @@ static bool enforce_same_origin(const char *uriForLog)
         // — first is the original host the browser used).
         char *comma = strchr(xFwdHost, ',');
         if (comma) *comma = '\0';
-        // Lowercase + bracket-aware port-strip, mirroring the Host pipeline above.
+        // Same lowercase + port-strip + zone-strip pipeline as the Host header.
         char xfwdOnly[64] = {0};
-        for (size_t i = 0; xFwdHost[i] != '\0' && i < sizeof(xfwdOnly) - 1; i++)
-        {
-            char c = xFwdHost[i];
-            xfwdOnly[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
-        }
-        if (xfwdOnly[0] == '[')
-        {
-            char *closeBracket = strchr(xfwdOnly, ']');
-            if (closeBracket) *(closeBracket + 1) = '\0';
-            char *zone = strchr(xfwdOnly, '%');
-            if (zone && closeBracket && zone < closeBracket)
-            {
-                *zone = ']';
-                *(zone + 1) = '\0';
-            }
-        }
-        else
-        {
-            char *colon = strchr(xfwdOnly, ':');
-            if (colon) *colon = '\0';
-        }
+        normalize_host_header(xFwdHost, xfwdOnly, sizeof(xfwdOnly));
         // Now check Origin/Referer against the proxy-asserted host.
         if (xfwdOnly[0] != '\0')
         {
@@ -1931,6 +1921,21 @@ void handle_everything()
     return;
 }
 
+// Formats one door-history record as a JSON object into loopTaskScratchBuf512
+// and returns that buffer. loopTask-only, like every user of the scratch
+// buffer. h(n) is the n-th most recent duration, the same index maths as the
+// openHistoryAt(n) / closeHistoryAt(n) macros in comms.h. always_inline keeps the
+// status-JSON path at the stack depth it had with the two blocks inline.
+static inline __attribute__((always_inline)) const char *format_door_history(const DoorHistory &h)
+{
+#define DOOR_HISTORY_AT(n) (h.duration[(h.count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
+    snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
+               h.max, h.count,
+               DOOR_HISTORY_AT(1), DOOR_HISTORY_AT(2), DOOR_HISTORY_AT(3), DOOR_HISTORY_AT(4), DOOR_HISTORY_AT(5), DOOR_HISTORY_AT(6));
+#undef DOOR_HISTORY_AT
+    return loopTaskScratchBuf512;
+}
+
 void build_status_json(char *json)
 {
     // Build the JSON string
@@ -2046,18 +2051,12 @@ void build_status_json(char *json)
     if (garage_door.openDuration)
     {
         JSON_ADD_INT("openDuration", garage_door.openDuration);
-        snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
-                   openHistory.max, openHistory.count,
-                   openHistory(1), openHistory(2), openHistory(3), openHistory(4), openHistory(5), openHistory(6));
-        JSON_ADD_RAW("openHistory", loopTaskScratchBuf512);
+        JSON_ADD_RAW("openHistory", format_door_history(openHistory));
     }
     if (garage_door.closeDuration)
     {
         JSON_ADD_INT("closeDuration", garage_door.closeDuration);
-        snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
-                   closeHistory.max, closeHistory.count,
-                   closeHistory(1), closeHistory(2), closeHistory(3), closeHistory(4), closeHistory(5), closeHistory(6));
-        JSON_ADD_RAW("closeHistory", loopTaskScratchBuf512);
+        JSON_ADD_RAW("closeHistory", format_door_history(closeHistory));
     }
 #ifdef ESP8266
 #define accessoryID arduino_homekit_get_running_server() ? arduino_homekit_get_running_server()->accessory_id : "Inactive"
@@ -2498,50 +2497,87 @@ bool helperGarageLockState(const std::string &key, const char *value, configSett
     return true;
 }
 
+// Field finder for the small JSON payloads of the credentials and
+// updateUnderway settings. Very basic parsing, not using library functions to
+// save memory: strstr for the key, strchr for the ':' after it, and for a
+// string value strchr for the opening and closing '"'. Every strchr() is
+// checked, since a malformed (but authenticated) POST may lack a delimiter.
+// Returns how far it got; on JSON_FIELD_OK *val is the value start and, for a
+// string, *end its closing quote. Nothing is written, so a caller can check
+// every field before terminating any of them.
+enum JsonFieldStage : uint8_t
+{
+    JSON_FIELD_NO_KEY = 0,
+    JSON_FIELD_NO_COLON,
+    JSON_FIELD_NO_OPEN_QUOTE,
+    JSON_FIELD_NO_CLOSE_QUOTE,
+    JSON_FIELD_OK,
+};
+static JsonFieldStage find_json_field(const char *json, const char *key, bool isString, const char **val, char **end)
+{
+    const char *p = strstr(json, key);
+    if (!p)
+        return JSON_FIELD_NO_KEY;
+    // find the colon after the key string
+    if (!(p = strchr(p, ':')))
+        return JSON_FIELD_NO_COLON;
+    p++;
+    if (isString)
+    {
+        // for strings find the opening double quote
+        if (!(p = strchr(p, '"')))
+            return JSON_FIELD_NO_OPEN_QUOTE;
+        p++;
+        // and the closing one, where the caller null terminates.
+        if (!(*end = strchr(p, '"')))
+            return JSON_FIELD_NO_CLOSE_QUOTE;
+    }
+    *val = p;
+    return JSON_FIELD_OK;
+}
+
+// `reached` is the lowest stage over all of a payload's fields. A missing key
+// fails quietly; a missing delimiter logs which one, naming the payload.
+static bool json_fields_ok(JsonFieldStage reached, const char *payload)
+{
+    switch (reached)
+    {
+    case JSON_FIELD_NO_KEY:
+        return false;
+    case JSON_FIELD_NO_COLON:
+        ESP_LOGW(TAG, "Malformed %s payload (missing ':')", payload);
+        return false;
+    case JSON_FIELD_NO_OPEN_QUOTE:
+        ESP_LOGW(TAG, "Malformed %s payload (missing opening '\"')", payload);
+        return false;
+    case JSON_FIELD_NO_CLOSE_QUOTE:
+        ESP_LOGW(TAG, "Malformed %s payload (missing closing '\"')", payload);
+        return false;
+    default:
+        return true;
+    }
+}
+
+static inline JsonFieldStage json_stage_min(JsonFieldStage a, JsonFieldStage b)
+{
+    return (a < b) ? a : b;
+}
+
 bool helperCredentials(const std::string &key, const char *value, configSetting *action)
 {
-    const char *newUsername = strstr(value, "username");
-    const char *newCredentials = strstr(value, "credentials");
-    const char *newPassword = strstr(value, "password");
-    if (!(newUsername && newCredentials && newPassword))
-        return false;
-
     // JSON string passed in.
-    // Very basic parsing, not using library functions to save memory.
-    // Each strchr() may return NULL if the expected delimiter is missing
-    // from a malformed (but authenticated) POST; guard every result before
-    // dereferencing to avoid a NULL+1 deref / write-to-0x1 crash.
-    // find the colon after the key string
-    if (!(newUsername = strchr(newUsername, ':')) ||
-        !(newCredentials = strchr(newCredentials, ':')) ||
-        !(newPassword = strchr(newPassword, ':')))
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing ':')");
+    const char *newUsername = nullptr;
+    const char *newCredentials = nullptr;
+    const char *newPassword = nullptr;
+    char *endUsername = nullptr;
+    char *endCredentials = nullptr;
+    char *endPassword = nullptr;
+    JsonFieldStage reached = find_json_field(value, "username", true, &newUsername, &endUsername);
+    reached = json_stage_min(reached, find_json_field(value, "credentials", true, &newCredentials, &endCredentials));
+    reached = json_stage_min(reached, find_json_field(value, "password", true, &newPassword, &endPassword));
+    if (!json_fields_ok(reached, "credentials"))
         return false;
-    }
-    newUsername++;
-    newCredentials++;
-    newPassword++;
-    // for strings find the opening double quote
-    if (!(newUsername = strchr(newUsername, '"')) ||
-        !(newCredentials = strchr(newCredentials, '"')) ||
-        !(newPassword = strchr(newPassword, '"')))
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing opening '\"')");
-        return false;
-    }
-    newUsername++;
-    newCredentials++;
-    newPassword++;
     // null terminate the strings (at closing quote).
-    char *endUsername = strchr(newUsername, '"');
-    char *endCredentials = strchr(newCredentials, '"');
-    char *endPassword = strchr(newPassword, '"');
-    if (!endUsername || !endCredentials || !endPassword)
-    {
-        ESP_LOGW(TAG, "Malformed credentials payload (missing closing '\"')");
-        return false;
-    }
     *endUsername = (char)0;
     *endCredentials = (char)0;
     *endPassword = (char)0;
@@ -2561,45 +2597,18 @@ bool helperUpdateUnderway(const std::string &key, const char *value, configSetti
 {
     firmwareSize = 0;
     firmwareUpdateSub = NULL;
-    const char *md5 = strstr(value, "md5");
-    const char *size = strstr(value, "size");
-    const char *uuid = strstr(value, "uuid");
-
-    if (!(md5 && size && uuid))
+    // JSON string passed in; size is a number, md5 and uuid are strings.
+    const char *md5 = nullptr;
+    const char *size = nullptr;
+    const char *uuid = nullptr;
+    char *endMd5 = nullptr;
+    char *endUuid = nullptr;
+    JsonFieldStage reached = find_json_field(value, "md5", true, &md5, &endMd5);
+    reached = json_stage_min(reached, find_json_field(value, "size", false, &size, nullptr));
+    reached = json_stage_min(reached, find_json_field(value, "uuid", true, &uuid, &endUuid));
+    if (!json_fields_ok(reached, "updateUnderway"))
         return false;
-
-    // JSON string of passed in.
-    // Very basic parsing, not using library functions to save memory.
-    // Each strchr() may return NULL on malformed JSON; guard every result
-    // before dereferencing to avoid a NULL+1 deref / write-to-0x1 crash.
-    // find the colon after the key string
-    if (!(md5 = strchr(md5, ':')) ||
-        !(size = strchr(size, ':')) ||
-        !(uuid = strchr(uuid, ':')))
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing ':')");
-        return false;
-    }
-    md5++;
-    size++;
-    uuid++;
-    // for strings find the opening double quote
-    if (!(md5 = strchr(md5, '"')) ||
-        !(uuid = strchr(uuid, '"')))
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing opening '\"')");
-        return false;
-    }
-    md5++;
-    uuid++;
     // null terminate the strings (at closing quote).
-    char *endMd5 = strchr(md5, '"');
-    char *endUuid = strchr(uuid, '"');
-    if (!endMd5 || !endUuid)
-    {
-        ESP_LOGW(TAG, "Malformed updateUnderway payload (missing closing '\"')");
-        return false;
-    }
     *endMd5 = (char)0;
     *endUuid = (char)0;
     // ESP_LOGI(TAG,"MD5: %s, UUID: %s, Size: %d", md5, uuid, atoi(size));
@@ -2734,17 +2743,16 @@ void handle_setgdo()
             if (n > (long)HK_WATCHDOG_MAX_SECS) n = (long)HK_WATCHDOG_MAX_SECS;
             value = std::to_string(n);
         }
-        // HK-FC: clamp force-close press-hold to [1000, 10000] to match
-        // door_command_force_close's bounds (comms.cpp:2880-2881 single
-        // source of truth). Same defensive pattern as the auto-close /
-        // watchdog clamps above — a hand-crafted POST forceCloseHoldMs=99999
-        // would otherwise hold the relay way longer than the motor's
-        // override window expects.
+        // HK-FC: clamp force-close press-hold to [FORCE_CLOSE_HOLD_MS_MIN,
+        // FORCE_CLOSE_HOLD_MS_MAX] (config.h; 1000-10000). Same defensive
+        // pattern as the auto-close / watchdog clamps above — a hand-crafted
+        // POST forceCloseHoldMs=99999 would otherwise hold the relay way
+        // longer than the motor's override window expects.
         if (key == "forceCloseHoldMs")
         {
             long n = strtol(value.c_str(), nullptr, 10);
-            if (n < 1000)  n = 1000;
-            if (n > 10000) n = 10000;
+            if (n < (long)FORCE_CLOSE_HOLD_MS_MIN) n = (long)FORCE_CLOSE_HOLD_MS_MIN;
+            if (n > (long)FORCE_CLOSE_HOLD_MS_MAX) n = (long)FORCE_CLOSE_HOLD_MS_MAX;
             value = std::to_string(n);
         }
 
@@ -3837,8 +3845,14 @@ void _setUpdaterError()
     ESP_LOGE(TAG, "Update error: %s", str.c_str());
 }
 
+// Set when an authenticated upload's file part reaches UPLOAD_FILE_END;
+// handle_update reads and clears it on every call. loopTask-only.
+static bool otaFilePartFinished = false;
+
 void handle_update()
 {
+    const bool filePartFinished = otaFilePartFinished;
+    otaFilePartFinished = false;
     bool verify = !strcmp(server.arg("action").c_str(), "verify");
 
     server.sendHeader(F("Access-Control-Allow-Headers"), "*");
@@ -3865,6 +3879,14 @@ void handle_update()
         firmwareUpdateSub = NULL;
         // Don't reboot, user/client must explicitly request reboot.
         server.send_P(200, type_txt, PSTR("Upload Success.\n"));
+    }
+    else if (!filePartFinished)
+    {
+        // No query string args and no firmware arrived: a POST that was not a
+        // multipart upload (raw body, or none) or had no file part. Taking the
+        // legacy branch below for it restarted the device.
+        ESP_LOGE(TAG, "Firmware update request without a firmware upload, not rebooting");
+        server.send_P(400, type_txt, PSTR("400: Bad Request, no firmware uploaded\n"));
     }
     else
     {
@@ -3902,6 +3924,7 @@ void handle_firmware_upload()
     if (upload.status == UPLOAD_FILE_START)
     {
         _updaterError.clear();
+        otaFilePartFinished = false;
 
 #ifdef ESP8266
         _authenticatedUpdate = !userConfig->getPasswordRequired() || server.authenticateDigest(userConfig->getwwwUsername(), userConfig->getwwwCredentials());
@@ -4064,6 +4087,7 @@ void handle_firmware_upload()
     }
     else if (_authenticatedUpdate && upload.status == UPLOAD_FILE_END && !_updaterError.length())
     {
+        otaFilePartFinished = true;
         // v43 (audit W30): dropped Serial.print("\n") that closed the
         // dropped progress-dots line.
         if (!verify)

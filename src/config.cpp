@@ -301,28 +301,10 @@ bool helperVehicleThreshold(const std::string &key, const char *value, configSet
     return true;
 }
 
-bool helperVehicleHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleOccupancyHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleArrivingHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleDepartingHomeKit(const std::string &key, const char *value, configSetting *action)
+// Shared by vehicleHomeKit and the three granular vehicle sensor settings:
+// save the key, then re-apply the vehicle accessories from the master toggle
+// (enable_service_homekit_vehicle reads the granular settings itself).
+bool helperVehicleAnyHomeKit(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
     enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
@@ -428,6 +410,15 @@ bool helperForceCloseSingleHold(const std::string &key, const char *value, confi
 }
 #endif // ESP32
 
+// Heap buffer for one dotted-quad IPv4 setting, initialised to "0.0.0.0".
+// Owned by the settings table for the life of the program.
+static char *makeIpBuf()
+{
+    char *buf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
+    strlcpy(buf, "0.0.0.0", IP4ADDR_STRLEN_MAX);
+    return buf;
+}
+
 /****************************************************************************
  * User settings class
  */
@@ -445,16 +436,11 @@ userSettings::userSettings()
     strlcpy(device_name, default_device_name, sizeof(device_name));
     make_rfc952(device_name_rfc952, default_device_name, sizeof(device_name_rfc952));
     IRAM_START(TAG);
-    char *localIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(localIPBuf, "0.0.0.0", 16);
-    char *subnetMaskBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(subnetMaskBuf, "0.0.0.0", 16);
-    char *gatewayIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(gatewayIPBuf, "0.0.0.0", 16);
-    char *nameserverIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(nameserverIPBuf, "0.0.0.0", 16);
-    char *syslogIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(syslogIPBuf, "0.0.0.0", 16);
+    char *localIPBuf = makeIpBuf();
+    char *subnetMaskBuf = makeIpBuf();
+    char *gatewayIPBuf = makeIpBuf();
+    char *nameserverIPBuf = makeIpBuf();
+    char *syslogIPBuf = makeIpBuf();
     char *timezoneBuf = static_cast<char *>(malloc(64));
     *timezoneBuf = (char)0;
     char *ntpServerBuf = static_cast<char *>(malloc(64));
@@ -507,10 +493,10 @@ userSettings::userSettings()
         {cfg_obstFromStatus, {true, false, false, NULL}},
 #ifdef RATGDO32_DISCO
         {cfg_vehicleThreshold, {false, false, 100, helperVehicleThreshold}},                // call fn to set globals
-        {cfg_vehicleHomeKit, {false, false, false, helperVehicleHomeKit}},                  // call fn to enable/disable HomeKit accessories
-        {cfg_vehicleOccupancyHomeKit, {false, false, true, helperVehicleOccupancyHomeKit}}, // granular control for occupancy sensor
-        {cfg_vehicleArrivingHomeKit, {false, false, true, helperVehicleArrivingHomeKit}},   // granular control for arriving motion sensor
-        {cfg_vehicleDepartingHomeKit, {false, false, true, helperVehicleDepartingHomeKit}}, // granular control for departing motion sensor
+        {cfg_vehicleHomeKit, {false, false, false, helperVehicleAnyHomeKit}},                  // call fn to enable/disable HomeKit accessories
+        {cfg_vehicleOccupancyHomeKit, {false, false, true, helperVehicleAnyHomeKit}}, // granular control for occupancy sensor
+        {cfg_vehicleArrivingHomeKit, {false, false, true, helperVehicleAnyHomeKit}},   // granular control for arriving motion sensor
+        {cfg_vehicleDepartingHomeKit, {false, false, true, helperVehicleAnyHomeKit}}, // granular control for departing motion sensor
         {cfg_laserEnabled, {false, false, false, helperLaser}},
         {cfg_laserHomeKit, {false, false, true, helperLaser}}, // call fn to enable/disable HomeKit accessories
         {cfg_assistDuration, {false, false, 60, NULL}},

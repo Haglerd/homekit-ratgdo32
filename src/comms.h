@@ -121,5 +121,7 @@ struct DoorHistory
 extern struct DoorHistory openHistory;
 extern struct DoorHistory closeHistory;
 
-#define openHistory(n) (openHistory.duration[(openHistory.count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
-#define closeHistory(n) (closeHistory.duration[(closeHistory.count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
+// Entry n of a door history ring, counting back from the newest (n = 1).
+#define doorHistoryAt(h, n) ((h).duration[((h).count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
+#define openHistoryAt(n) doorHistoryAt(openHistory, n)
+#define closeHistoryAt(n) doorHistoryAt(closeHistory, n)

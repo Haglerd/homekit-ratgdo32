@@ -49,7 +49,7 @@ sourcepath = "src/www"
 
 # Assets we minify, keyed by the tool family. Anything not listed here (images,
 # svg, qrframe, site.webmanifest, wifinets, auth, etc.) is embedded verbatim.
-MINIFY_JS = {"functions.js", "logs.js", "qrcode.js"}
+MINIFY_JS = {"common.js", "functions.js", "logs.js", "qrcode.js"}
 MINIFY_HTML = {"index.html", "logs.html", "wifiap.html"}
 MINIFY_CSS = {"style.css", "wifiap.css"}
 

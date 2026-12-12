@@ -8,43 +8,9 @@
 // Global vars...
 var evtSource = undefined;      // for Server Sent Events (SSE)
 var msgJson = undefined;        // for status
-// v27: persist the SSE client UUID in localStorage so a page reload
-// reuses the same subscription slot instead of leaking the previous one.
-// Pre-v27, every reload allocated a fresh UUID + slot; with the firmware
-// orphan sweep on a 15s pre-handshake / 120s idle timeout, you could
-// fill all 8 SSE_MAX_CHANNELS by reloading logs.html ~6 times in 15s.
-// uuidv4 is hoisted (function declaration further down), so the IIFE
-// can call it from this earlier line.
-const clientUUID = (function () {
-    try {
-        const KEY = 'ratgdo-logs-uuid';
-        let id = localStorage.getItem(KEY);
-        if (!id) {
-            id = uuidv4();
-            localStorage.setItem(KEY, id);
-        }
-        return id;
-    } catch (e) {
-        // Storage blocked (private browsing on iOS Safari, restrictive
-        // tracking-prevention modes). Fall back to a per-session UUID —
-        // not ideal, but the firmware sweep still catches the leak.
-        return uuidv4();
-    }
-})();
-// v27: best-effort cleanup. Browser releases the SSE slot on page-unload
-// without waiting for the firmware orphan sweep timeout. sendBeacon does
-// not block navigation and survives backgrounding on most browsers; on
-// the ones it doesn't (mobile Safari background tabs), the firmware
-// sweep is the safety net. No CSRF token: sendBeacon can't set custom
-// headers, and the endpoint is intentionally unauthenticated (worst
-// case is closing your own session early).
-window.addEventListener('beforeunload', () => {
-    try {
-        navigator.sendBeacon('rest/events/unsubscribe?id=' + clientUUID);
-    } catch (e) {
-        // sendBeacon unsupported — orphan sweep will catch it
-    }
-});
+// v27: persisted SSE client UUID + unload beacon; see initClientUUID() in
+// common.js, which logs.html loads before this file.
+const clientUUID = initClientUUID('ratgdo-logs-uuid');
 var sysLogLoaded = false;
 var tmpLogMsgs = [];
 // v51: lightweight /showlog poll as a fallback to SSE. Even when SSE is
@@ -59,19 +25,6 @@ var tmpLogMsgs = [];
 const SHOWLOG_POLL_INTERVAL_MS = 3000;
 var showlogPoller = undefined;
 var lastShowlogContent = "";
-
-function msToTime(duration) {
-    let seconds = Math.floor((duration / 1000) % 60),
-        minutes = Math.floor((duration / (1000 * 60)) % 60),
-        hours = Math.floor((duration / (1000 * 60 * 60)) % 24),
-        days = Math.floor((duration / (1000 * 60 * 60 * 24)));
-
-    hours = (hours < 10) ? "0" + hours : hours;
-    minutes = (minutes < 10) ? "0" + minutes : minutes;
-    seconds = (seconds < 10) ? "0" + seconds : seconds;
-
-    return days + " days " + hours + " hrs " + minutes + " mins " + seconds + " secs";
-}
 
 function openTab(evt, tabName) {
     var i, tabcontent, tablinks;
@@ -360,69 +313,45 @@ function isHomeKitLine(line) {
     return /ratgdo-homekit|HomeKit |HomeSpan|WiFi /i.test(line);
 }
 
-async function reconnectHomeKit() {
+// Shared body of the three HomeKit buttons below: POST `url`, then show
+// `okMsg` or the HTTP failure in #reconnectStatus for 8 s. With `dropMsg`, a
+// network error is expected and shown as that success message instead.
+async function postHomeKitAction(url, okMsg, dropMsg) {
     const status = document.getElementById("reconnectStatus");
-    if (!confirm("Reconnect HomeKit? This cycles WiFi briefly (no reboot).")) return;
     status.textContent = "Sending…";
     try {
-        const res = await fetch("reconnectHomeKit", { method: "POST" });
+        const res = await fetch(url, { method: "POST" });
         if (res.ok) {
-            status.textContent = "OK — WiFi cycling. Watch the log below.";
+            status.textContent = okMsg;
             status.style.color = "#3a7a3a";
         } else {
             status.textContent = `Failed (HTTP ${res.status})`;
             status.style.color = "#a33";
         }
     } catch (e) {
-        // The cycle will briefly drop our HTTP — the request may error;
-        // that's expected. Don't treat a network drop as failure.
-        status.textContent = "Sent (HTTP dropped during reconnect — expected).";
-        status.style.color = "#3a7a3a";
+        if (dropMsg) {
+            status.textContent = dropMsg;
+            status.style.color = "#3a7a3a";
+        } else {
+            status.textContent = `Failed (${e.message || "network error"})`;
+            status.style.color = "#a33";
+        }
     }
     setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
+}
+
+async function reconnectHomeKit() {
+    if (!confirm("Reconnect HomeKit? This cycles WiFi briefly (no reboot).")) return;
+    // The cycle will briefly drop our HTTP — the request may error;
+    // that's expected. Don't treat a network drop as failure.
+    return postHomeKitAction("reconnectHomeKit", "OK — WiFi cycling. Watch the log below.",
+        "Sent (HTTP dropped during reconnect — expected).");
 }
 
 async function refreshHomeKitMDNS() {
-    const status = document.getElementById("reconnectStatus");
-    status.textContent = "Sending…";
-    try {
-        const res = await fetch("refreshHomeKitMDNS", { method: "POST" });
-        if (res.ok) {
-            status.textContent = "OK — mDNS re-advertised. Check Home app in a few seconds.";
-            status.style.color = "#3a7a3a";
-        } else {
-            status.textContent = `Failed (HTTP ${res.status})`;
-            status.style.color = "#a33";
-        }
-    } catch (e) {
-        status.textContent = `Failed (${e.message || "network error"})`;
-        status.style.color = "#a33";
-    }
-    setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
+    return postHomeKitAction("refreshHomeKitMDNS", "OK — mDNS re-advertised. Check Home app in a few seconds.");
 }
 
 async function dumpHomeKitState() {
-    const status = document.getElementById("reconnectStatus");
-    status.textContent = "Sending…";
-    try {
-        const res = await fetch("dumpHomeKitState", { method: "POST" });
-        if (res.ok) {
-            status.textContent = "OK — state dump in the log below (HomeSpan output is multi-line).";
-            status.style.color = "#3a7a3a";
-        } else {
-            status.textContent = `Failed (HTTP ${res.status})`;
-            status.style.color = "#a33";
-        }
-    } catch (e) {
-        status.textContent = `Failed (${e.message || "network error"})`;
-        status.style.color = "#a33";
-    }
-    setTimeout(() => { status.textContent = ""; status.style.color = ""; }, 8000);
-}
-// Generate a UUID.  Cannot use crypto.randomUUID() because that will only run
-// in a secure environment, which is not possible with ratgdo.
-function uuidv4() {
-    return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c =>
-        (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)
-    );
+    return postHomeKitAction("dumpHomeKitState", "OK — state dump in the log below (HomeSpan output is multi-line).");
 }

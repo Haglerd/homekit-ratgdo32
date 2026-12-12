@@ -133,6 +133,8 @@ static _millis_t wifiConnectTimeout = 0;
 
 #ifndef ESP8266
 // on ESP8266 ping is implemented in wifi.cpp
+// Written by the esp_ping callbacks (esp_ping task) and read or reset on
+// loopTask, so always accessed through __atomic_* with acquire/release.
 static bool ping_failure = false;
 static bool ping_timed_out = false;
 static esp_ping_handle_t ping;
@@ -298,7 +300,7 @@ void loop()
     static bool setup_after_IP_done = false;
 
     // Some initialization is postponed until after we have an IP address
-    if (!setup_after_IP_done && wifi_got_ip && !softAPmode)
+    if (!setup_after_IP_done && __atomic_load_n(&wifi_got_ip, __ATOMIC_ACQUIRE) && !softAPmode)
     {
         if (strlen(userConfig->getTimeZone()) == 0)
         {
@@ -590,9 +592,9 @@ void service_timer_loop()
         userConfig->set(cfg_wifiChanged, false);
     }
 
-    if (ping_failure)
+    if (__atomic_load_n(&ping_failure, __ATOMIC_ACQUIRE))
     {
-        ping_failure = false; // reset, so we only come in here once
+        __atomic_store_n(&ping_failure, false, __ATOMIC_RELEASE); // reset, so we only come in here once
         if (userConfig->getStaticIP())
         {
             // We timed out trying to ping gateway set by static IP, revert to DHCP
@@ -628,7 +630,7 @@ static void ping_success(esp_ping_handle_t hdl, void *args)
     IPAddress ip_addr((uint32_t)target_addr.u_addr.ip4.addr);
     ESP_LOGI(TAG, "Ping: %d bytes from %s icmp_seq=%d ttl=%d time=%dms",
              recv_len, ip_addr.toString().c_str(), seqno, ttl, elapsed_time);
-    ping_timed_out = false;
+    __atomic_store_n(&ping_timed_out, false, __ATOMIC_RELEASE);
 }
 
 static void ping_timeout(esp_ping_handle_t hdl, void *args)
@@ -639,13 +641,13 @@ static void ping_timeout(esp_ping_handle_t hdl, void *args)
     esp_ping_get_profile(hdl, ESP_PING_PROF_IPADDR, &target_addr, sizeof(target_addr));
     IPAddress ip_addr((uint32_t)target_addr.u_addr.ip4.addr);
     ESP_LOGI(TAG, "Ping from %s icmp_seq=%d timeout", ip_addr.toString().c_str(), seqno);
-    ping_timed_out = true;
+    __atomic_store_n(&ping_timed_out, true, __ATOMIC_RELEASE);
 }
 
 static void ping_end(esp_ping_handle_t hdl, void *args)
 {
-    ping_failure = ping_timed_out;
-    ESP_LOGI(TAG, "Ping end: %s", (ping_failure) ? "failed" : "success");
+    __atomic_store_n(&ping_failure, __atomic_load_n(&ping_timed_out, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+    ESP_LOGI(TAG, "Ping end: %s", __atomic_load_n(&ping_failure, __ATOMIC_ACQUIRE) ? "failed" : "success");
 }
 
 static void ping_start()
@@ -664,8 +666,8 @@ static void ping_start()
     cbs.cb_args = NULL;
     esp_ping_new_session(&ping_config, &cbs, &ping);
 
-    ping_failure = false;
-    ping_timed_out = false;
+    __atomic_store_n(&ping_failure, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&ping_timed_out, false, __ATOMIC_RELEASE);
     esp_ping_start(ping);
 }
 

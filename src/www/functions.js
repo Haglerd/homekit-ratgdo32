@@ -26,27 +26,9 @@ var versionCheckedOnce = false;
 var serverUptimeBaseline = 0;   // last device-reported upTime in ms
 var serverUptimeAnchorMs = 0;   // local Date.now() when baseline was set
 var localUptimeTicker = undefined; // setInterval handle, started once
-// v28: persist UUID across page reloads — see logs.js for full
-// rationale (foundExisting branch reuses slot instead of leaking).
-// Fallback to a fresh per-load UUID if localStorage is blocked
-// (private/incognito mode).
-const clientUUID = (function() {
-    try {
-        const KEY = 'ratgdo-home-uuid';
-        let id = localStorage.getItem(KEY);
-        if (!id) {
-            id = uuidv4();
-            localStorage.setItem(KEY, id);
-        }
-        return id;
-    } catch (e) {
-        return uuidv4();
-    }
-})();
-// v28: best-effort slot release on page unload — see logs.js for rationale.
-window.addEventListener('beforeunload', () => {
-    try { navigator.sendBeacon('rest/events/unsubscribe?id=' + clientUUID); } catch (e) {}
-});
+// v28: persisted SSE client UUID + unload beacon; see initClientUUID() in
+// common.js, which index.html loads before this file.
+const clientUUID = initClientUUID('ratgdo-home-uuid');
 var rebootSeconds = 10;         // How long to wait before reloading page after reboot
 var setGDOcmds = {              // setGDO commands that are not sent from server nor exist in HTML
     credentials: "",
@@ -917,7 +899,6 @@ function setElementsFromStatus(status) {
                 document.getElementById(key).innerHTML = value + "&nbsp;Seconds";
                 break;
 
-            case "freeIramHeap":
             case "webRequests":
             case "webMaxResponseTime":
             case "openHistory":
@@ -1414,35 +1395,37 @@ function _hkSetStatus(text, color, clearMs) {
     if (clearMs) setTimeout(() => { el.textContent = ""; el.style.color = ""; }, clearMs);
 }
 
-async function hkRefreshMDNS() {
-    _hkSetStatus("Sending mDNS refresh…", "");
+// Shared body of the three buttons: POST `url` and report in #hkActionStatus.
+// With `dropMsg`, a network error is expected (WiFi cycling) and is shown as
+// that success message instead of a failure.
+async function hkPostAction(url, startMsg, okMsg, dropMsg) {
+    _hkSetStatus(startMsg, "");
     try {
-        const r = await fetch("refreshHomeKitMDNS", { method: "POST" });
-        if (r.ok) _hkSetStatus("Refresh sent — mDNS re-advertised. Check Home app in a few seconds.", "#3a7a3a", 8000);
+        const r = await fetch(url, { method: "POST" });
+        if (r.ok) _hkSetStatus(okMsg, "#3a7a3a", 8000);
         else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) { _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000); }
+    } catch (e) {
+        if (dropMsg) _hkSetStatus(dropMsg, "#3a7a3a", 8000);
+        else _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000);
+    }
+}
+
+async function hkRefreshMDNS() {
+    return hkPostAction("refreshHomeKitMDNS", "Sending mDNS refresh…",
+        "Refresh sent — mDNS re-advertised. Check Home app in a few seconds.");
 }
 
 async function hkReconnect() {
     if (!confirm("Reconnect HomeKit WiFi? This cycles WiFi briefly (no reboot).")) return;
-    _hkSetStatus("Sending reconnect…", "");
-    try {
-        const r = await fetch("reconnectHomeKit", { method: "POST" });
-        if (r.ok) _hkSetStatus("Reconnect sent — WiFi cycling, HomeSpan will re-attach.", "#3a7a3a", 8000);
-        else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) {
-        // HTTP can drop during the cycle — that's expected, treat as success
-        _hkSetStatus("Sent (HTTP dropped during reconnect — expected).", "#3a7a3a", 8000);
-    }
+    // HTTP can drop during the cycle — that's expected, treat as success
+    return hkPostAction("reconnectHomeKit", "Sending reconnect…",
+        "Reconnect sent — WiFi cycling, HomeSpan will re-attach.",
+        "Sent (HTTP dropped during reconnect — expected).");
 }
 
 async function hkDumpState() {
-    _hkSetStatus("Dumping state to log…", "");
-    try {
-        const r = await fetch("dumpHomeKitState", { method: "POST" });
-        if (r.ok) _hkSetStatus("Dump sent — see the System Log / HomeKit tab for output.", "#3a7a3a", 8000);
-        else _hkSetStatus(`Failed (HTTP ${r.status})`, "#a33", 6000);
-    } catch (e) { _hkSetStatus(`Failed (${e.message || "network"})`, "#a33", 6000); }
+    return hkPostAction("dumpHomeKitState", "Dumping state to log…",
+        "Dump sent — see the System Log / HomeKit tab for output.");
 }
 
 async function rebootRATGDO(dialog = true) {
@@ -1781,9 +1764,11 @@ async function saveSettings() {
     const lightHomeKit = (document.getElementById("lightHomeKit").checked) ? '1' : '0';
     const motionHomeKit = (document.getElementById("motionHomeKit").checked) ? '1' : '0';
     // HK-FC: collect the tri-state mode (0/1/2) + clamp the hold-ms to
-    // [1000, 10000] here too — server-side clamp is the safety net
-    // (web.cpp /setgdo) but clamping in the form keeps the round-trip
-    // honest if the user hand-edits the input.
+    // [1000, 10000] (single hold: [1000, 15000]) here too — server-side
+    // clamp is the safety net (web.cpp /setgdo) but clamping in the form
+    // keeps the round-trip honest if the user hand-edits the input.
+    // Mirrors FORCE_CLOSE_HOLD_MS_MIN / _MAX / _SINGLE_MAX in config.h;
+    // change those first, then these literals.
     let forceCloseHomeKit = parseInt(document.getElementById("forceCloseHomeKit").value, 10);
     if (isNaN(forceCloseHomeKit) || forceCloseHomeKit < 0 || forceCloseHomeKit > 2) forceCloseHomeKit = 0;
     forceCloseHomeKit = String(forceCloseHomeKit);
@@ -1950,14 +1935,6 @@ function isPullDown(dY, dX) {
     return dY < 0 && (
         (Math.abs(dX) <= 100 && Math.abs(dY) >= 300)
         || (Math.abs(dX) / Math.abs(dY) <= 0.3 && dY >= 60)
-    );
-}
-
-// Generate a UUID.  Cannot use crypto.randomUUID() because that will only run
-// in a secure environment, which is not possible with ratgdo.
-function uuidv4() {
-    return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c =>
-        (+c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> +c / 4).toString(16)
     );
 }
 
