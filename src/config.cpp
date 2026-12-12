@@ -410,6 +410,15 @@ bool helperForceCloseSingleHold(const std::string &key, const char *value, confi
 }
 #endif // ESP32
 
+// Heap buffer for one dotted-quad IPv4 setting, initialised to "0.0.0.0".
+// Owned by the settings table for the life of the program.
+static char *makeIpBuf()
+{
+    char *buf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
+    strlcpy(buf, "0.0.0.0", IP4ADDR_STRLEN_MAX);
+    return buf;
+}
+
 /****************************************************************************
  * User settings class
  */
@@ -427,16 +436,11 @@ userSettings::userSettings()
     strlcpy(device_name, default_device_name, sizeof(device_name));
     make_rfc952(device_name_rfc952, default_device_name, sizeof(device_name_rfc952));
     IRAM_START(TAG);
-    char *localIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(localIPBuf, "0.0.0.0", 16);
-    char *subnetMaskBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(subnetMaskBuf, "0.0.0.0", 16);
-    char *gatewayIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(gatewayIPBuf, "0.0.0.0", 16);
-    char *nameserverIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(nameserverIPBuf, "0.0.0.0", 16);
-    char *syslogIPBuf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(syslogIPBuf, "0.0.0.0", 16);
+    char *localIPBuf = makeIpBuf();
+    char *subnetMaskBuf = makeIpBuf();
+    char *gatewayIPBuf = makeIpBuf();
+    char *nameserverIPBuf = makeIpBuf();
+    char *syslogIPBuf = makeIpBuf();
     char *timezoneBuf = static_cast<char *>(malloc(64));
     *timezoneBuf = (char)0;
     char *ntpServerBuf = static_cast<char *>(malloc(64));
