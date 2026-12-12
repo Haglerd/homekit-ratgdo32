@@ -605,8 +605,11 @@ constexpr uint32_t HOMEKIT_HEALTH_TICKER_REARM_MIN_BLOCK = 256;
 // After HK_AUTO_RECOVER_MAX attempts we stop and wait for a HAP read
 // — no auto-reboot, that's too disruptive for a daemon to do on its own.
 constexpr uint8_t  HK_AUTO_RECOVER_MAX   = 2;
-static uint8_t     hkRecoverAttempts     = 0;
-static uint8_t     hkLastHintLevel       = 0;     // 0=none, 1=QUIET, 2=STALE, 3=LIKELY_NR
+// The three counters below are written on loopTask (reset in
+// homekit_refresh_watchdog_config) and read/written on the esp_timer task
+// (homekit_health_log): volatile like the hkCfg* cache below.
+static volatile uint8_t  hkRecoverAttempts   = 0;
+static volatile uint8_t  hkLastHintLevel     = 0; // 0=none, 1=QUIET, 2=STALE, 3=LIKELY_NR
 // Require N consecutive healthy ticks (last_hap_read_ago < quietSecs)
 // before clearing hkRecoverAttempts. At the 180s tick cadence, N=3 is
 // ≥9 min of sustained healthy reads — past typical hub flap intervals.
@@ -616,7 +619,7 @@ constexpr uint8_t  HK_HEALTHY_TICKS_TO_RESET = 3;
 // auto-recover is enabled or whether a recovery attempt is pending),
 // so it can climb above 255 on long healthy uptimes — wrap-to-zero
 // would falsely look like "back to unhealthy" in the diag-hk line.
-static uint32_t    hkConsecutiveHealthyTicks = 0;
+static volatile uint32_t hkConsecutiveHealthyTicks = 0;
 
 // Cached watchdog config. Refreshed at boot in setup_homekit and on
 // settings save via homekit_refresh_watchdog_config(). Read in the
@@ -1043,7 +1046,7 @@ static void homekit_health_log()
     const bool healthyTick = (lastReadAgo > 0 && lastReadAgo < (int32_t)hkQuietSecs);
     if (healthyTick)
     {
-        hkConsecutiveHealthyTicks++;
+        hkConsecutiveHealthyTicks = hkConsecutiveHealthyTicks + 1; // not ++: deprecated on volatile
     }
     else
     {
