@@ -1459,6 +1459,92 @@ static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 250;
 // the bit lingers after the door stops.
 static constexpr uint32_t SEC1_BEAM_HELD_MS = 10000;
 
+// sec1_process_message() case 0x38 (door status). loopTask (Sec+1.0 RX).
+static void sec1_handle_door_status(uint8_t value)
+{
+    // 0x5X = stopped
+    // 0x0X = moving
+    // upper nibble should be 0x5 or 0x0 (DK reported 0x1)
+    // sec+1 doors sometimes report wrong door status
+    // back to original code, MJS 8/14/2025 confirmed logging
+    // it could report a valid byte but its not really valid
+    // ie: opening when its already open
+    static uint8_t prevDoor = 0xFF;          // Initialize to invalid value
+    if (prevDoor != value && !is_0x37_panel) // don't require two back-to-back if 0x37 panel
+    {
+        prevDoor = value;
+        return;
+    }
+
+    // mask off door status bits
+    value = (value & 0x7);
+    // 000 0x0 stopped
+    // 001 0x1 opening
+    // 010 0x2 open
+    // 100 0x4 closing
+    // 101 0x5 closed
+    // 110 0x6 stopped
+
+    GarageDoorCurrentState current_state = garage_door.current_state;
+    switch (value)
+    {
+    case 0x00:
+        if (garage_door.current_state == CURR_CLOSED || garage_door.current_state == CURR_OPEN)
+        {
+            ESP_LOGI(TAG, "Ignoring invalid door state change from %s to STOPPED (0x00)", (garage_door.current_state == CURR_CLOSED) ? "CLOSED" : "OPEN");
+            break;
+        }
+        current_state = GarageDoorCurrentState::CURR_STOPPED;
+        // door_moving = false;
+        break;
+    case 0x01:
+        if (garage_door.current_state == CURR_OPEN)
+        {
+            ESP_LOGI(TAG, "Ignoring invalid door state change from OPEN to OPENING");
+            break;
+        }
+        current_state = GarageDoorCurrentState::CURR_OPENING;
+        break;
+    case 0x02:
+        current_state = GarageDoorCurrentState::CURR_OPEN;
+        // door_moving = false;
+        break;
+    // no 0x03 known
+    case 0x04:
+        if (garage_door.current_state == CURR_CLOSED)
+        {
+            ESP_LOGI(TAG, "Ignoring invalid door state change from CLOSED to CLOSING");
+            break;
+        }
+        current_state = GarageDoorCurrentState::CURR_CLOSING;
+        break;
+    case 0x05:
+        current_state = GarageDoorCurrentState::CURR_CLOSED;
+        // door_moving = false;
+        break;
+    case 0x06:
+        if (garage_door.current_state == CURR_CLOSED || garage_door.current_state == CURR_OPEN)
+        {
+            ESP_LOGI(TAG, "Ignoring invalid door state change from %s to STOPPED (0x06)", (garage_door.current_state == CURR_CLOSED) ? "CLOSED" : "OPEN");
+            break;
+        }
+        current_state = GarageDoorCurrentState::CURR_STOPPED;
+        // door_moving = false;
+        break;
+    default:
+        ESP_LOGE(TAG, "SEC1 RX Got unknown \"value\" for door state");
+        current_state = (GarageDoorCurrentState)0xFF;
+        break;
+    }
+    update_door_state(current_state);
+
+    if (!comms_status_done)
+    {
+        ESP_LOGI(TAG, "GDO initialization complete, status received (%lldms)", (uint64_t)(comms_status_start ? (_millis() - comms_status_start) : 0));
+        comms_status_done = true;
+    }
+}
+
 // sec1_process_message() case 0x39 (obstruction status). loopTask (Sec+1.0 RX).
 static void sec1_handle_obstruction(uint8_t value)
 {
@@ -1788,87 +1874,7 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
     // door status
     case secplus1Codes::QueryDoorStatus:
     {
-        // 0x5X = stopped
-        // 0x0X = moving
-        // upper nibble should be 0x5 or 0x0 (DK reported 0x1)
-        // sec+1 doors sometimes report wrong door status
-        // back to original code, MJS 8/14/2025 confirmed logging
-        // it could report a valid byte but its not really valid
-        // ie: opening when its already open
-        static uint8_t prevDoor = 0xFF;          // Initialize to invalid value
-        if (prevDoor != value && !is_0x37_panel) // don't require two back-to-back if 0x37 panel
-        {
-            prevDoor = value;
-            break;
-        }
-
-        // mask off door status bits
-        value = (value & 0x7);
-        // 000 0x0 stopped
-        // 001 0x1 opening
-        // 010 0x2 open
-        // 100 0x4 closing
-        // 101 0x5 closed
-        // 110 0x6 stopped
-
-        GarageDoorCurrentState current_state = garage_door.current_state;
-        switch (value)
-        {
-        case 0x00:
-            if (garage_door.current_state == CURR_CLOSED || garage_door.current_state == CURR_OPEN)
-            {
-                ESP_LOGI(TAG, "Ignoring invalid door state change from %s to STOPPED (0x00)", (garage_door.current_state == CURR_CLOSED) ? "CLOSED" : "OPEN");
-                break;
-            }
-            current_state = GarageDoorCurrentState::CURR_STOPPED;
-            // door_moving = false;
-            break;
-        case 0x01:
-            if (garage_door.current_state == CURR_OPEN)
-            {
-                ESP_LOGI(TAG, "Ignoring invalid door state change from OPEN to OPENING");
-                break;
-            }
-            current_state = GarageDoorCurrentState::CURR_OPENING;
-            break;
-        case 0x02:
-            current_state = GarageDoorCurrentState::CURR_OPEN;
-            // door_moving = false;
-            break;
-        // no 0x03 known
-        case 0x04:
-            if (garage_door.current_state == CURR_CLOSED)
-            {
-                ESP_LOGI(TAG, "Ignoring invalid door state change from CLOSED to CLOSING");
-                break;
-            }
-            current_state = GarageDoorCurrentState::CURR_CLOSING;
-            break;
-        case 0x05:
-            current_state = GarageDoorCurrentState::CURR_CLOSED;
-            // door_moving = false;
-            break;
-        case 0x06:
-            if (garage_door.current_state == CURR_CLOSED || garage_door.current_state == CURR_OPEN)
-            {
-                ESP_LOGI(TAG, "Ignoring invalid door state change from %s to STOPPED (0x06)", (garage_door.current_state == CURR_CLOSED) ? "CLOSED" : "OPEN");
-                break;
-            }
-            current_state = GarageDoorCurrentState::CURR_STOPPED;
-            // door_moving = false;
-            break;
-        default:
-            ESP_LOGE(TAG, "SEC1 RX Got unknown \"value\" for door state");
-            current_state = (GarageDoorCurrentState)0xFF;
-            break;
-        }
-        update_door_state(current_state);
-
-        if (!comms_status_done)
-        {
-            ESP_LOGI(TAG, "GDO initialization complete, status received (%lldms)", (uint64_t)(comms_status_start ? (_millis() - comms_status_start) : 0));
-            comms_status_done = true;
-        }
+        sec1_handle_door_status(value);
         break;
     }
 
