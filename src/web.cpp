@@ -1931,6 +1931,20 @@ void handle_everything()
     return;
 }
 
+// Formats one door-history record as a JSON object into loopTaskScratchBuf512
+// and returns that buffer. loopTask-only, like every user of the scratch
+// buffer. h(n) is the n-th most recent duration, the same index maths as the
+// openHistory(n) / closeHistory(n) macros in comms.h.
+static const char *format_door_history(const DoorHistory &h)
+{
+#define DOOR_HISTORY_AT(n) (h.duration[(h.count + DOOR_MAX_HISTORY - (n)) % DOOR_MAX_HISTORY])
+    snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
+               h.max, h.count,
+               DOOR_HISTORY_AT(1), DOOR_HISTORY_AT(2), DOOR_HISTORY_AT(3), DOOR_HISTORY_AT(4), DOOR_HISTORY_AT(5), DOOR_HISTORY_AT(6));
+#undef DOOR_HISTORY_AT
+    return loopTaskScratchBuf512;
+}
+
 void build_status_json(char *json)
 {
     // Build the JSON string
@@ -2046,18 +2060,12 @@ void build_status_json(char *json)
     if (garage_door.openDuration)
     {
         JSON_ADD_INT("openDuration", garage_door.openDuration);
-        snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
-                   openHistory.max, openHistory.count,
-                   openHistory(1), openHistory(2), openHistory(3), openHistory(4), openHistory(5), openHistory(6));
-        JSON_ADD_RAW("openHistory", loopTaskScratchBuf512);
+        JSON_ADD_RAW("openHistory", format_door_history(openHistory));
     }
     if (garage_door.closeDuration)
     {
         JSON_ADD_INT("closeDuration", garage_door.closeDuration);
-        snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("{ \"max\": %d, \"count\": %d, \"duration\": [ %d, %d, %d, %d, %d, %d ] }"),
-                   closeHistory.max, closeHistory.count,
-                   closeHistory(1), closeHistory(2), closeHistory(3), closeHistory(4), closeHistory(5), closeHistory(6));
-        JSON_ADD_RAW("closeHistory", loopTaskScratchBuf512);
+        JSON_ADD_RAW("closeHistory", format_door_history(closeHistory));
     }
 #ifdef ESP8266
 #define accessoryID arduino_homekit_get_running_server() ? arduino_homekit_get_running_server()->accessory_id : "Inactive"
