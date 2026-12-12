@@ -3582,8 +3582,8 @@ void comms_refresh_force_close_hold_ms()
     uint32_t hold = single ? userConfig->getForceCloseHoldMsSingle()
                            : userConfig->getForceCloseHoldMs();
     const uint32_t fallback = single ? 7000u : 3500u;
-    if (hold < 1000)  hold = fallback;
-    if (hold > 15000) hold = 15000;
+    if (hold < FORCE_CLOSE_HOLD_MS_MIN)  hold = fallback;
+    if (hold > FORCE_CLOSE_HOLD_MS_SINGLE_MAX) hold = FORCE_CLOSE_HOLD_MS_SINGLE_MAX;
     __atomic_store_n(&forceCloseHoldMsCached, hold, __ATOMIC_RELAXED);
     ESP_LOGD(TAG, "FORCE CLOSE: cached hold-ms refreshed to %lums (%s mechanic)",
              (unsigned long)hold, single ? "single-hold" : "2-attempt");
@@ -3775,8 +3775,8 @@ void door_command_force_close(uint32_t hold_ms)
     // total continuous hold. The caller has already picked the
     // correct field (forceCloseHoldMs vs forceCloseHoldMsSingle) based
     // on the active mechanic; this just enforces the union upper bound.
-    if (hold_ms < 1000)  hold_ms = 3500;
-    if (hold_ms > 15000) hold_ms = 15000;
+    if (hold_ms < FORCE_CLOSE_HOLD_MS_MIN)  hold_ms = 3500;
+    if (hold_ms > FORCE_CLOSE_HOLD_MS_SINGLE_MAX) hold_ms = FORCE_CLOSE_HOLD_MS_SINGLE_MAX;
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
     __atomic_store_n(&fcStopOnly, stopOnly, __ATOMIC_RELEASE);
