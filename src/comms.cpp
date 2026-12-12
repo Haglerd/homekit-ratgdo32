@@ -25,6 +25,7 @@
 #include "config.h"
 #include "comms.h"
 #include "led.h"
+#include "log_rate_limit.h"
 
 #ifdef USE_GDOLIB
 #include "gdo.h"
@@ -1965,9 +1966,8 @@ bool process_send_queue()
                 static uint32_t lastSec1FailLogMs = 0;
                 static uint32_t sec1FailSuppressed = 0;
                 const uint32_t nowMs = (uint32_t)_millis();
-                const uint32_t deltaMs = (lastSec1FailLogMs == 0) ? UINT32_MAX
-                                                                  : (nowMs - lastSec1FailLogMs);
-                if (deltaMs > 5000UL)
+                uint32_t deltaMs;
+                if (log_window_due(lastSec1FailLogMs, sec1FailSuppressed, nowMs, deltaMs))
                 {
                     // log-audit-20260515-011 enrichment: capture the four root-cause
                     // attribution fields that are otherwise lost when the retry-loop
@@ -1990,12 +1990,7 @@ bool process_send_queue()
                         ESP_LOGE(TAG, "SEC%d TX send failed, exceeded max retry [cmd=0x%02X retries=%d bus_silent=%ums cts=%d rx_pending=%d]",
                                  doorControlType, pkt_ac.pkt.m_data.value.cmd, retryCount, (unsigned)busSilentMs, ctsFlag, rxPendingFlag);
                     }
-                    lastSec1FailLogMs = nowMs;
-                    sec1FailSuppressed = 0;
-                }
-                else
-                {
-                    sec1FailSuppressed++;
+                    log_window_logged(lastSec1FailLogMs, sec1FailSuppressed, nowMs);
                 }
                 retryCount = 0;
                 // Remove TX packet from the queue
@@ -3198,11 +3193,11 @@ bool door_command(DoorAction action)
             uint32_t ageMs = (uint32_t)(nowMs - prev);
             if (ageMs > DOOR_CMD_DEBOUNCE_MS)
                 ageMs = 0; // lost the claim to a stamp newer than nowMs
-            const uint32_t sinceLogMs = (lastDoorDebounceLogMs == 0) ? UINT32_MAX : (uint32_t)(nowMs - lastDoorDebounceLogMs);
             const char *actionName = (action == DoorAction::Open) ? "Open" : (action == DoorAction::Close) ? "Close"
                                                                          : (action == DoorAction::Stop)    ? "Stop"
                                                                                                            : "Toggle";
-            if (sinceLogMs > 5000UL)
+            uint32_t sinceLogMs;
+            if (log_window_due(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs, sinceLogMs))
             {
                 if (doorDebounceSuppressed > 0)
                 {
@@ -3214,12 +3209,7 @@ bool door_command(DoorAction action)
                     ESP_LOGW(TAG, "DOOR DEBOUNCE: dropped %s command, previous door command %ums ago and no state change yet",
                              actionName, (unsigned)ageMs);
                 }
-                lastDoorDebounceLogMs = nowMs;
-                doorDebounceSuppressed = 0;
-            }
-            else
-            {
-                doorDebounceSuppressed++;
+                log_window_logged(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs);
             }
             // Make the web UI re-read the real state (it may have gone optimistic).
             last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
@@ -3796,9 +3786,8 @@ void door_command_force_close(uint32_t hold_ms)
         static uint32_t lastIgnoreLogMs = 0;
         static uint32_t ignoreSuppressed = 0;
         const uint32_t nowMs = (uint32_t)_millis();
-        const uint32_t deltaMs = (lastIgnoreLogMs == 0) ? UINT32_MAX
-                                                        : (nowMs - lastIgnoreLogMs);
-        if (deltaMs > 5000UL)
+        uint32_t deltaMs;
+        if (log_window_due(lastIgnoreLogMs, ignoreSuppressed, nowMs, deltaMs))
         {
             if (ignoreSuppressed > 0)
             {
@@ -3809,12 +3798,7 @@ void door_command_force_close(uint32_t hold_ms)
             {
                 ESP_LOGW(TAG, "FORCE CLOSE: ignoring request — a sequence is already in progress");
             }
-            lastIgnoreLogMs = nowMs;
-            ignoreSuppressed = 0;
-        }
-        else
-        {
-            ignoreSuppressed++;
+            log_window_logged(lastIgnoreLogMs, ignoreSuppressed, nowMs);
         }
         return;
     }

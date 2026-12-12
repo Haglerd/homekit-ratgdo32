@@ -37,6 +37,7 @@
 #include "led.h"
 #include "provision.h"
 #include "instrumentation.h"
+#include "log_rate_limit.h"
 
 #ifdef RATGDO32_DISCO
 #include "vehicle.h"
@@ -2242,8 +2243,8 @@ static bool hk_target_is_redundant(uint8_t requestedTarget, const char *tag)
     uint32_t *lastMs       = (requestedTarget == Characteristic::TargetDoorState::OPEN) ? &hkOpenDedupLastMs       : &hkCloseDedupLastMs;
     uint32_t *suppressed   = (requestedTarget == Characteristic::TargetDoorState::OPEN) ? &hkOpenDedupSuppressed   : &hkCloseDedupSuppressed;
     const uint32_t nowMs = (uint32_t)_millis();
-    const uint32_t deltaMs = (*lastMs == 0) ? UINT32_MAX : (nowMs - *lastMs);
-    if (deltaMs > 5000UL)
+    uint32_t deltaMs;
+    if (log_window_due(*lastMs, *suppressed, nowMs, deltaMs))
     {
         if (*suppressed > 0)
         {
@@ -2256,12 +2257,7 @@ static bool hk_target_is_redundant(uint8_t requestedTarget, const char *tag)
             ESP_LOGI(TAG, "HK %s: redundant target=%s dropped (current=%s)",
                      tag, DOOR_STATE(requestedTarget), DOOR_STATE(cs));
         }
-        *lastMs = nowMs;
-        *suppressed = 0;
-    }
-    else
-    {
-        (*suppressed)++;
+        log_window_logged(*lastMs, *suppressed, nowMs);
     }
     return true;
 }
