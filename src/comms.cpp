@@ -4728,6 +4728,20 @@ GarageDoorCurrentState toggle_door(bool bypass_ttc)
 #endif
 
 #ifndef USE_GDOLIB
+// Queue one fixed Sec+2.0 request packet (the send_* functions below).
+// what names it in the queue-full log line. Always inlined: the send_*
+// functions run on the esp_timer task too, and a called helper would add a
+// stack frame there.
+__attribute__((always_inline)) static inline void queue_sec2_request(PacketCommand cmd, const PacketData &d, const char *what)
+{
+    Packet pkt = Packet(cmd, d, id_code);
+    PacketAction pkt_ac = {pkt, true, 0};
+    if (!txQueuePush(&pkt_ac))
+    {
+        ESP_LOGE(TAG, "packet queue full, dropping %s pkt", what);
+    }
+}
+
 void send_get_status()
 {
     // only used with SECURITY2.0
@@ -4737,12 +4751,7 @@ void send_get_status()
     PacketData d;
     d.type = PacketDataType::NoData;
     d.value.no_data = NoData();
-    Packet pkt = Packet(PacketCommand::GetStatus, d, id_code);
-    PacketAction pkt_ac = {pkt, true, 0};
-    if (!txQueuePush(&pkt_ac))
-    {
-        ESP_LOGE(TAG, "packet queue full, dropping get status pkt");
-    }
+    queue_sec2_request(PacketCommand::GetStatus, d, "get status");
 }
 
 void send_get_openings()
@@ -4755,12 +4764,7 @@ void send_get_openings()
     d.type = PacketDataType::Unknown;
     d.value.unknown = UnknownCommandData();
     d.value.unknown.flags = 0x01;
-    Packet pkt = Packet(PacketCommand::GetOpenings, d, id_code);
-    PacketAction pkt_ac = {pkt, true, 0};
-    if (!txQueuePush(&pkt_ac))
-    {
-        ESP_LOGE(TAG, "packet queue full, dropping get openings pkt");
-    }
+    queue_sec2_request(PacketCommand::GetOpenings, d, "get openings");
 }
 
 void send_get_battery()
@@ -4773,12 +4777,7 @@ void send_get_battery()
     d.type = PacketDataType::Unknown;
     d.value.unknown = UnknownCommandData();
     d.value.unknown.flags = 0x05;
-    Packet pkt = Packet(PacketCommand::GetBattery, d, id_code);
-    PacketAction pkt_ac = {pkt, true, 0};
-    if (!txQueuePush(&pkt_ac))
-    {
-        ESP_LOGE(TAG, "packet queue full, dropping get battery pkt");
-    }
+    queue_sec2_request(PacketCommand::GetBattery, d, "get battery");
 }
 
 void send_cancel_ttc()
@@ -4793,12 +4792,7 @@ void send_cancel_ttc()
     d.type = PacketDataType::CancelTtc;
     d.value.cancel_ttc.state = CancelTtcState::Cancel;
     d.value.cancel_ttc.flags = 0x01;
-    Packet pkt = Packet(PacketCommand::CancelTtc, d, id_code);
-    PacketAction pkt_ac = {pkt, true, 0};
-    if (!txQueuePush(&pkt_ac))
-    {
-        ESP_LOGE(TAG, "packet queue full, dropping cancel ttc pkt");
-    }
+    queue_sec2_request(PacketCommand::CancelTtc, d, "cancel ttc");
 }
 
 void send_set_ttc(uint16_t seconds)
@@ -4811,12 +4805,7 @@ void send_set_ttc(uint16_t seconds)
     d.type = PacketDataType::SetTtc;
     d.value.set_ttc.seconds = seconds;
     d.value.set_ttc.flags = 0x01;
-    Packet pkt = Packet(PacketCommand::SetTtc, d, id_code);
-    PacketAction pkt_ac = {pkt, true, 0};
-    if (!txQueuePush(&pkt_ac))
-    {
-        ESP_LOGE(TAG, "packet queue full, dropping set ttc pkt");
-    }
+    queue_sec2_request(PacketCommand::SetTtc, d, "set ttc");
 }
 #endif
 
