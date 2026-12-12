@@ -3143,6 +3143,64 @@ bool force_close_in_progress()
     return __atomic_load_n(&forceCloseInProgress, __ATOMIC_ACQUIRE);
 }
 
+// door_command() debounce, Sec+1.0/2.0 only (doorControlType != 3). Claims
+// doorCmdPendingAtMs for this command, or logs the drop (rate-limited) and
+// returns true: the caller then sends nothing and returns false.
+// Runs on whichever task called door_command() (HomeSpan, loopTask, esp_timer).
+static bool door_command_debounce_drop(DoorAction action)
+{
+    uint32_t prev = __atomic_load_n(&doorCmdPendingAtMs, __ATOMIC_ACQUIRE);
+    const uint32_t nowMs = now_ms_nz();
+    bool drop = false;
+    if (prev != 0 && (uint32_t)(nowMs - prev) < DOOR_CMD_DEBOUNCE_MS)
+    {
+        drop = true;
+    }
+    else
+    {
+        // Claim the slot. If the claim fails because a state-change clear
+        // (0) or an expiry landed between the load and the CAS, retry once;
+        // otherwise a concurrent caller on another task won the claim, and
+        // two simultaneous door commands are exactly the duplicate case.
+        bool claimed = claim_word(&doorCmdPendingAtMs, &prev, nowMs);
+        if (!claimed && (prev == 0 || (uint32_t)(nowMs - prev) >= DOOR_CMD_DEBOUNCE_MS))
+            claimed = claim_word(&doorCmdPendingAtMs, &prev, nowMs);
+        if (!claimed)
+            drop = true;
+    }
+    if (drop)
+    {
+        // Rate-limited: log the first drop, then one summary per 5 s window.
+        static uint32_t lastDoorDebounceLogMs = 0;
+        static uint32_t doorDebounceSuppressed = 0;
+        uint32_t ageMs = (uint32_t)(nowMs - prev);
+        if (ageMs > DOOR_CMD_DEBOUNCE_MS)
+            ageMs = 0; // lost the claim to a stamp newer than nowMs
+        const char *actionName = (action == DoorAction::Open) ? "Open" : (action == DoorAction::Close) ? "Close"
+                                                                     : (action == DoorAction::Stop)    ? "Stop"
+                                                                                                       : "Toggle";
+        uint32_t sinceLogMs;
+        if (log_window_due(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs, sinceLogMs))
+        {
+            if (doorDebounceSuppressed > 0)
+            {
+                ESP_LOGW(TAG, "DOOR DEBOUNCE: dropped %s command, previous door command %ums ago and no state change yet [+%u suppressed in last %ums]",
+                         actionName, (unsigned)ageMs, (unsigned)doorDebounceSuppressed, (unsigned)sinceLogMs);
+            }
+            else
+            {
+                ESP_LOGW(TAG, "DOOR DEBOUNCE: dropped %s command, previous door command %ums ago and no state change yet",
+                         actionName, (unsigned)ageMs);
+            }
+            log_window_logged(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs);
+        }
+        // Make the web UI re-read the real state (it may have gone optimistic).
+        last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
+        return true;
+    }
+    return false;
+}
+
 bool door_command(DoorAction action)
 {
     // Sec+1.0: for the first ~15 s after boot we listen for a real digital
@@ -3164,55 +3222,8 @@ bool door_command(DoorAction action)
         // Not applied to dry contact (doorControlType 3), as upstream.
         // Sec+1.0 force-close never comes through here (direct txQueuePush),
         // so this cannot swallow a force-close attempt or retry.
-        uint32_t prev = __atomic_load_n(&doorCmdPendingAtMs, __ATOMIC_ACQUIRE);
-        const uint32_t nowMs = now_ms_nz();
-        bool drop = false;
-        if (prev != 0 && (uint32_t)(nowMs - prev) < DOOR_CMD_DEBOUNCE_MS)
-        {
-            drop = true;
-        }
-        else
-        {
-            // Claim the slot. If the claim fails because a state-change clear
-            // (0) or an expiry landed between the load and the CAS, retry once;
-            // otherwise a concurrent caller on another task won the claim, and
-            // two simultaneous door commands are exactly the duplicate case.
-            bool claimed = claim_word(&doorCmdPendingAtMs, &prev, nowMs);
-            if (!claimed && (prev == 0 || (uint32_t)(nowMs - prev) >= DOOR_CMD_DEBOUNCE_MS))
-                claimed = claim_word(&doorCmdPendingAtMs, &prev, nowMs);
-            if (!claimed)
-                drop = true;
-        }
-        if (drop)
-        {
-            // Rate-limited: log the first drop, then one summary per 5 s window.
-            static uint32_t lastDoorDebounceLogMs = 0;
-            static uint32_t doorDebounceSuppressed = 0;
-            uint32_t ageMs = (uint32_t)(nowMs - prev);
-            if (ageMs > DOOR_CMD_DEBOUNCE_MS)
-                ageMs = 0; // lost the claim to a stamp newer than nowMs
-            const char *actionName = (action == DoorAction::Open) ? "Open" : (action == DoorAction::Close) ? "Close"
-                                                                         : (action == DoorAction::Stop)    ? "Stop"
-                                                                                                           : "Toggle";
-            uint32_t sinceLogMs;
-            if (log_window_due(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs, sinceLogMs))
-            {
-                if (doorDebounceSuppressed > 0)
-                {
-                    ESP_LOGW(TAG, "DOOR DEBOUNCE: dropped %s command, previous door command %ums ago and no state change yet [+%u suppressed in last %ums]",
-                             actionName, (unsigned)ageMs, (unsigned)doorDebounceSuppressed, (unsigned)sinceLogMs);
-                }
-                else
-                {
-                    ESP_LOGW(TAG, "DOOR DEBOUNCE: dropped %s command, previous door command %ums ago and no state change yet",
-                             actionName, (unsigned)ageMs);
-                }
-                log_window_logged(lastDoorDebounceLogMs, doorDebounceSuppressed, nowMs);
-            }
-            // Make the web UI re-read the real state (it may have gone optimistic).
-            last_reported_garage_door.current_state = (GarageDoorCurrentState)0xFF;
+        if (door_command_debounce_drop(action))
             return false;
-        }
 
         // A force-close press may still be held (see fcPressUnreleased).
         // Release it first or the opener ignores the press below. Only for
