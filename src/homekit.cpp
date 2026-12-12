@@ -812,6 +812,134 @@ static void homekit_health_update_adaptive_cadence(uint32_t freeHeapNow)
 }
 #endif
 
+// homekit_health_log() watchdog part: tiered no-read hints, healthy-tick
+// streak and the auto-recover escalation. esp_timer task (health Ticker).
+// Always inlined so the Ticker callback's stack use is unchanged.
+__attribute__((always_inline)) static inline void homekit_watchdog_tick(int32_t lastReadAgo, size_t paired_controllers)
+{
+    // Self-healing watchdog. Trigger only when:
+    //   * we've seen a HAP read at least once (lastReadAgo > 0) — so
+    //     we don't fire on a brand-new boot with no controllers paired
+    //   * iOS has been quiet longer than the recovery threshold
+    //   * WiFi is up and we have at least one paired controller
+    //   * we haven't already exhausted recovery attempts this episode
+    // Recovery escalation: mDNS refresh first (cheapest, ~1s, no
+    // outage), then WiFi reconnect (heavier, ~3-5s outage). After
+    // HK_AUTO_RECOVER_MAX attempts we stop and wait for a HAP read
+    // (which resets the counter) — no auto-reboot, that's too
+    // disruptive for a daemon to do on its own.
+    // v22: read cached values (refreshed at boot + on settings-save)
+    // instead of taking the userConfig mutex inside this Ticker callback.
+    // v38 (audit W3): ACQUIRE on hkCfgEnabled pairs with the RELEASE
+    // store in homekit_refresh_watchdog_config. Synchronizes-with the
+    // four RELAXED stores from the writer; the rest of these reads
+    // can be RELAXED.
+    const bool     hkEnabled      = __atomic_load_n(&hkCfgEnabled,      __ATOMIC_ACQUIRE);
+    const uint32_t hkRecoverSecs  = __atomic_load_n(&hkCfgRecoverSecs,  __ATOMIC_RELAXED);
+    const uint32_t hkQuietSecs    = __atomic_load_n(&hkCfgQuietSecs,    __ATOMIC_RELAXED);
+    const uint32_t hkStaleSecs    = __atomic_load_n(&hkCfgStaleSecs,    __ATOMIC_RELAXED);
+    const uint32_t hkLikelyNRSecs = __atomic_load_n(&hkCfgLikelyNRSecs, __ATOMIC_RELAXED);
+
+    // Tiered diagnostic hints — ALWAYS logged regardless of whether
+    // auto-recover is enabled. Lets the user observe how silent
+    // their iOS hub gets during normal operation, so they can pick
+    // an informed threshold before enabling auto-recover.
+    if (lastReadAgo > 0 && paired_controllers > 0)
+    {
+        uint8_t newLevel = 0;
+        if (lastReadAgo > (int32_t)hkLikelyNRSecs)     newLevel = 3;
+        else if (lastReadAgo > (int32_t)hkStaleSecs)   newLevel = 2;
+        else if (lastReadAgo > (int32_t)hkQuietSecs)   newLevel = 1;
+
+        // Only emit a hint when crossing INTO a higher level (don't
+        // spam every 60s while sitting at the same level).
+        if (newLevel > hkLastHintLevel)
+        {
+            const char *label = "";
+            switch (newLevel) {
+                case 1: label = "iOS extended idle — could be normal hub idle, watch the trend"; break;
+                case 2: label = "iOS gone quiet — possibly stale, hub may be drifting toward No Response"; break;
+                case 3: label = "iOS silent — likely No Response on hub side, manual Reconnect or Refresh mDNS may help"; break;
+            }
+            ESP_LOGW(TAG, "HomeKit watchdog hint: %s (last_hap_read_ago=%ds, threshold-level=%u)",
+                     label, lastReadAgo, newLevel);
+            hkLastHintLevel = newLevel;
+        }
+        else if (newLevel < hkLastHintLevel && lastReadAgo < (int32_t)hkQuietSecs)
+        {
+            // Crossed back below the lowest hint threshold — quiet phase ended.
+            ESP_LOGI(TAG, "HomeKit watchdog hint: HAP reads resumed (last_hap_read_ago=%ds), recovering from level %u", lastReadAgo, hkLastHintLevel);
+            hkLastHintLevel = 0;
+        }
+    }
+
+    // log-audit-002: track consecutive healthy ticks UNCONDITIONALLY
+    // (independent of hkAutoRecover and of any active recovery state).
+    // Pre-fix the increment was nested inside `else if (hkRecoverAttempts > 0)`
+    // — with auto-recover disabled (default), `hkRecoverAttempts` stays 0
+    // forever, so the counter never moved and the diag-hk line falsely
+    // reported `hkHealthyTicks=0` even when HomeKit was clearly working.
+    // The recover-counter clear logic still gates on `hkRecoverAttempts > 0`
+    // (no-op when there's nothing to clear), but the streak is always
+    // observable in diag-hk now.
+    const bool healthyTick = (lastReadAgo > 0 && lastReadAgo < (int32_t)hkQuietSecs);
+    if (healthyTick)
+    {
+        hkConsecutiveHealthyTicks = hkConsecutiveHealthyTicks + 1; // not ++: deprecated on volatile
+    }
+    else
+    {
+        hkConsecutiveHealthyTicks = 0;
+    }
+
+    // Auto-recover ACTIONS — only run if explicitly enabled. Defaults
+    // ship disabled; the hints above run unconditionally so the user
+    // can decide whether to enable based on real-world data.
+    // F5: inhibited during OTA — a WiFi cycle mid-upload aborts the
+    // transfer and falls into the rollback path.
+    if (hkEnabled &&
+        !firmware_update_in_progress() &&
+        lastReadAgo > (int32_t)hkRecoverSecs &&
+        WiFi.isConnected() &&
+        paired_controllers > 0)
+    {
+        if (hkRecoverAttempts == 0)
+        {
+            ESP_LOGW(TAG, "HomeKit auto-recover (1/2): no HAP read in %ds, requesting mDNS refresh", lastReadAgo);
+            // v31: defer through main-loop drain. updateDatabase() from
+            // esp_timer task is the same anti-pattern audit #7b flags
+            // for the web handlers.
+            homekit_request_refresh_mdns(DEFERRED_REASON_WATCHDOG);
+            hkRecoverAttempts = 1;
+        }
+        else if (hkRecoverAttempts == 1)
+        {
+            ESP_LOGW(TAG, "HomeKit auto-recover (2/2): mDNS refresh didn't help, cycling WiFi (last_hap_read_ago=%ds)", lastReadAgo);
+            // v24: defer the cycle — homekit_force_reconnect blocks
+            // ~750ms which would stall every other Ticker callback.
+            homekit_request_reconnect(DEFERRED_REASON_WATCHDOG);
+            hkRecoverAttempts = 2;
+        }
+        else
+        {
+            ESP_LOGW(TAG, "HomeKit auto-recover: still no HAP read after %d attempts; giving up (user reboot may be required)", hkRecoverAttempts);
+        }
+    }
+    else if (hkRecoverAttempts > 0 && hkConsecutiveHealthyTicks >= HK_HEALTHY_TICKS_TO_RESET)
+    {
+        // v31: require N consecutive healthy ticks before clearing the
+        // recovery counter. A single sporadic read inside the trailing
+        // window of one tick (pre-v31 logic) is not enough — a flapping
+        // hub could re-arm the watchdog indefinitely.
+        // log-audit-002: streak is now tracked above, independent of this
+        // branch. Don't reset the streak counter on clear — it keeps
+        // representing "consecutive healthy ticks" for diag visibility.
+        ESP_LOGI(TAG, "HomeKit auto-recover: %u consecutive healthy ticks (last_hap_read_ago=%ds), clearing recovery counter",
+                 (unsigned)hkConsecutiveHealthyTicks, lastReadAgo);
+        hkRecoverAttempts = 0;
+    }
+}
+
 static void homekit_health_log()
 {
     if (rebooting) return;
@@ -979,127 +1107,7 @@ static void homekit_health_log()
                 (unsigned)minFreeEver,
                 (int)minFreeDelta);
 
-    // Self-healing watchdog. Trigger only when:
-    //   * we've seen a HAP read at least once (lastReadAgo > 0) — so
-    //     we don't fire on a brand-new boot with no controllers paired
-    //   * iOS has been quiet longer than the recovery threshold
-    //   * WiFi is up and we have at least one paired controller
-    //   * we haven't already exhausted recovery attempts this episode
-    // Recovery escalation: mDNS refresh first (cheapest, ~1s, no
-    // outage), then WiFi reconnect (heavier, ~3-5s outage). After
-    // HK_AUTO_RECOVER_MAX attempts we stop and wait for a HAP read
-    // (which resets the counter) — no auto-reboot, that's too
-    // disruptive for a daemon to do on its own.
-    // v22: read cached values (refreshed at boot + on settings-save)
-    // instead of taking the userConfig mutex inside this Ticker callback.
-    // v38 (audit W3): ACQUIRE on hkCfgEnabled pairs with the RELEASE
-    // store in homekit_refresh_watchdog_config. Synchronizes-with the
-    // four RELAXED stores from the writer; the rest of these reads
-    // can be RELAXED.
-    const bool     hkEnabled      = __atomic_load_n(&hkCfgEnabled,      __ATOMIC_ACQUIRE);
-    const uint32_t hkRecoverSecs  = __atomic_load_n(&hkCfgRecoverSecs,  __ATOMIC_RELAXED);
-    const uint32_t hkQuietSecs    = __atomic_load_n(&hkCfgQuietSecs,    __ATOMIC_RELAXED);
-    const uint32_t hkStaleSecs    = __atomic_load_n(&hkCfgStaleSecs,    __ATOMIC_RELAXED);
-    const uint32_t hkLikelyNRSecs = __atomic_load_n(&hkCfgLikelyNRSecs, __ATOMIC_RELAXED);
-
-    // Tiered diagnostic hints — ALWAYS logged regardless of whether
-    // auto-recover is enabled. Lets the user observe how silent
-    // their iOS hub gets during normal operation, so they can pick
-    // an informed threshold before enabling auto-recover.
-    if (lastReadAgo > 0 && paired_controllers > 0)
-    {
-        uint8_t newLevel = 0;
-        if (lastReadAgo > (int32_t)hkLikelyNRSecs)     newLevel = 3;
-        else if (lastReadAgo > (int32_t)hkStaleSecs)   newLevel = 2;
-        else if (lastReadAgo > (int32_t)hkQuietSecs)   newLevel = 1;
-
-        // Only emit a hint when crossing INTO a higher level (don't
-        // spam every 60s while sitting at the same level).
-        if (newLevel > hkLastHintLevel)
-        {
-            const char *label = "";
-            switch (newLevel) {
-                case 1: label = "iOS extended idle — could be normal hub idle, watch the trend"; break;
-                case 2: label = "iOS gone quiet — possibly stale, hub may be drifting toward No Response"; break;
-                case 3: label = "iOS silent — likely No Response on hub side, manual Reconnect or Refresh mDNS may help"; break;
-            }
-            ESP_LOGW(TAG, "HomeKit watchdog hint: %s (last_hap_read_ago=%ds, threshold-level=%u)",
-                     label, lastReadAgo, newLevel);
-            hkLastHintLevel = newLevel;
-        }
-        else if (newLevel < hkLastHintLevel && lastReadAgo < (int32_t)hkQuietSecs)
-        {
-            // Crossed back below the lowest hint threshold — quiet phase ended.
-            ESP_LOGI(TAG, "HomeKit watchdog hint: HAP reads resumed (last_hap_read_ago=%ds), recovering from level %u", lastReadAgo, hkLastHintLevel);
-            hkLastHintLevel = 0;
-        }
-    }
-
-    // log-audit-002: track consecutive healthy ticks UNCONDITIONALLY
-    // (independent of hkAutoRecover and of any active recovery state).
-    // Pre-fix the increment was nested inside `else if (hkRecoverAttempts > 0)`
-    // — with auto-recover disabled (default), `hkRecoverAttempts` stays 0
-    // forever, so the counter never moved and the diag-hk line falsely
-    // reported `hkHealthyTicks=0` even when HomeKit was clearly working.
-    // The recover-counter clear logic still gates on `hkRecoverAttempts > 0`
-    // (no-op when there's nothing to clear), but the streak is always
-    // observable in diag-hk now.
-    const bool healthyTick = (lastReadAgo > 0 && lastReadAgo < (int32_t)hkQuietSecs);
-    if (healthyTick)
-    {
-        hkConsecutiveHealthyTicks = hkConsecutiveHealthyTicks + 1; // not ++: deprecated on volatile
-    }
-    else
-    {
-        hkConsecutiveHealthyTicks = 0;
-    }
-
-    // Auto-recover ACTIONS — only run if explicitly enabled. Defaults
-    // ship disabled; the hints above run unconditionally so the user
-    // can decide whether to enable based on real-world data.
-    // F5: inhibited during OTA — a WiFi cycle mid-upload aborts the
-    // transfer and falls into the rollback path.
-    if (hkEnabled &&
-        !firmware_update_in_progress() &&
-        lastReadAgo > (int32_t)hkRecoverSecs &&
-        WiFi.isConnected() &&
-        paired_controllers > 0)
-    {
-        if (hkRecoverAttempts == 0)
-        {
-            ESP_LOGW(TAG, "HomeKit auto-recover (1/2): no HAP read in %ds, requesting mDNS refresh", lastReadAgo);
-            // v31: defer through main-loop drain. updateDatabase() from
-            // esp_timer task is the same anti-pattern audit #7b flags
-            // for the web handlers.
-            homekit_request_refresh_mdns(DEFERRED_REASON_WATCHDOG);
-            hkRecoverAttempts = 1;
-        }
-        else if (hkRecoverAttempts == 1)
-        {
-            ESP_LOGW(TAG, "HomeKit auto-recover (2/2): mDNS refresh didn't help, cycling WiFi (last_hap_read_ago=%ds)", lastReadAgo);
-            // v24: defer the cycle — homekit_force_reconnect blocks
-            // ~750ms which would stall every other Ticker callback.
-            homekit_request_reconnect(DEFERRED_REASON_WATCHDOG);
-            hkRecoverAttempts = 2;
-        }
-        else
-        {
-            ESP_LOGW(TAG, "HomeKit auto-recover: still no HAP read after %d attempts; giving up (user reboot may be required)", hkRecoverAttempts);
-        }
-    }
-    else if (hkRecoverAttempts > 0 && hkConsecutiveHealthyTicks >= HK_HEALTHY_TICKS_TO_RESET)
-    {
-        // v31: require N consecutive healthy ticks before clearing the
-        // recovery counter. A single sporadic read inside the trailing
-        // window of one tick (pre-v31 logic) is not enough — a flapping
-        // hub could re-arm the watchdog indefinitely.
-        // log-audit-002: streak is now tracked above, independent of this
-        // branch. Don't reset the streak counter on clear — it keeps
-        // representing "consecutive healthy ticks" for diag visibility.
-        ESP_LOGI(TAG, "HomeKit auto-recover: %u consecutive healthy ticks (last_hap_read_ago=%ds), clearing recovery counter",
-                 (unsigned)hkConsecutiveHealthyTicks, lastReadAgo);
-        hkRecoverAttempts = 0;
-    }
+    homekit_watchdog_tick(lastReadAgo, paired_controllers);
 
 #ifndef ESP8266
     // Adaptive cadence decision — extracted into a helper above to keep
