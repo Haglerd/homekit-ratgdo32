@@ -59,19 +59,6 @@ const SHOWLOG_POLL_INTERVAL_MS = 3000;
 var showlogPoller = undefined;
 var lastShowlogContent = "";
 
-function msToTime(duration) {
-    let seconds = Math.floor((duration / 1000) % 60),
-        minutes = Math.floor((duration / (1000 * 60)) % 60),
-        hours = Math.floor((duration / (1000 * 60 * 60)) % 24),
-        days = Math.floor((duration / (1000 * 60 * 60 * 24)));
-
-    hours = (hours < 10) ? "0" + hours : hours;
-    minutes = (minutes < 10) ? "0" + minutes : minutes;
-    seconds = (seconds < 10) ? "0" + seconds : seconds;
-
-    return days + " days " + hours + " hrs " + minutes + " mins " + seconds + " secs";
-}
-
 function openTab(evt, tabName) {
     var i, tabcontent, tablinks;
     // Get all elements with class="tabcontent" and hide them
