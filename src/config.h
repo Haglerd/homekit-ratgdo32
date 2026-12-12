@@ -151,6 +151,13 @@ constexpr uint32_t AUTO_CLOSE_MAX_MINUTES       = 720;   // /setgdo upper bound 
 constexpr uint32_t AUTO_CLOSE_MAX_TOD_MIN       = 1439;  // /setgdo upper bound for start/end (1440 - 1)
 constexpr uint32_t HK_WATCHDOG_MIN_SECS         = 60;    // /setgdo lower bound for all four hk*Secs keys
 constexpr uint32_t HK_WATCHDOG_MAX_SECS         = 7200;  // /setgdo upper bound for all four hk*Secs keys
+// Force-close press-hold bounds (ms). The /setgdo clamp uses MIN/MAX for
+// forceCloseHoldMs; functions.js mirrors all three for forceCloseHoldMs and
+// forceCloseHoldMsSingle. comms.cpp's runtime clamps still carry the same
+// numbers as literals.
+constexpr uint32_t FORCE_CLOSE_HOLD_MS_MIN        = 1000;  // per-press and single-hold lower bound
+constexpr uint32_t FORCE_CLOSE_HOLD_MS_MAX        = 10000; // 2-attempt per-press upper bound
+constexpr uint32_t FORCE_CLOSE_HOLD_MS_SINGLE_MAX = 15000; // single continuous hold upper bound
 #ifdef ESP8266
 // On ESP8266 we save user config to a file in LittleFS
 constexpr char cfg_configFile[] PROGMEM = "user_config";
@@ -178,8 +185,8 @@ constexpr char cfg_motionHomeKit[] PROGMEM = "motionHomeKit";
 // preserved for backward compatibility).
 //
 // forceCloseHoldMs is the press-hold duration in milliseconds. Clamped
-// in /setgdo to [1000, 10000] (matches comms.cpp:2880-2881 single
-// source of truth). Default 3500 matches the existing homebridge
+// in /setgdo to [FORCE_CLOSE_HOLD_MS_MIN, FORCE_CLOSE_HOLD_MS_MAX]
+// (1000-10000, see above). Default 3500 matches the existing homebridge
 // plugin and door_command_force_close's default fallback.
 constexpr char cfg_forceCloseHomeKit[] PROGMEM = "forceCloseHomeKit";
 // 2-attempt mechanic uses cfg_forceCloseHoldMs (per-press hold; total

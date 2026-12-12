@@ -1780,9 +1780,11 @@ async function saveSettings() {
     const lightHomeKit = (document.getElementById("lightHomeKit").checked) ? '1' : '0';
     const motionHomeKit = (document.getElementById("motionHomeKit").checked) ? '1' : '0';
     // HK-FC: collect the tri-state mode (0/1/2) + clamp the hold-ms to
-    // [1000, 10000] here too — server-side clamp is the safety net
-    // (web.cpp /setgdo) but clamping in the form keeps the round-trip
-    // honest if the user hand-edits the input.
+    // [1000, 10000] (single hold: [1000, 15000]) here too — server-side
+    // clamp is the safety net (web.cpp /setgdo) but clamping in the form
+    // keeps the round-trip honest if the user hand-edits the input.
+    // Mirrors FORCE_CLOSE_HOLD_MS_MIN / _MAX / _SINGLE_MAX in config.h;
+    // change those first, then these literals.
     let forceCloseHomeKit = parseInt(document.getElementById("forceCloseHomeKit").value, 10);
     if (isNaN(forceCloseHomeKit) || forceCloseHomeKit < 0 || forceCloseHomeKit > 2) forceCloseHomeKit = 0;
     forceCloseHomeKit = String(forceCloseHomeKit);

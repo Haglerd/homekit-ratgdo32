@@ -2734,17 +2734,16 @@ void handle_setgdo()
             if (n > (long)HK_WATCHDOG_MAX_SECS) n = (long)HK_WATCHDOG_MAX_SECS;
             value = std::to_string(n);
         }
-        // HK-FC: clamp force-close press-hold to [1000, 10000] to match
-        // door_command_force_close's bounds (comms.cpp:2880-2881 single
-        // source of truth). Same defensive pattern as the auto-close /
-        // watchdog clamps above — a hand-crafted POST forceCloseHoldMs=99999
-        // would otherwise hold the relay way longer than the motor's
-        // override window expects.
+        // HK-FC: clamp force-close press-hold to [FORCE_CLOSE_HOLD_MS_MIN,
+        // FORCE_CLOSE_HOLD_MS_MAX] (config.h; 1000-10000). Same defensive
+        // pattern as the auto-close / watchdog clamps above — a hand-crafted
+        // POST forceCloseHoldMs=99999 would otherwise hold the relay way
+        // longer than the motor's override window expects.
         if (key == "forceCloseHoldMs")
         {
             long n = strtol(value.c_str(), nullptr, 10);
-            if (n < 1000)  n = 1000;
-            if (n > 10000) n = 10000;
+            if (n < (long)FORCE_CLOSE_HOLD_MS_MIN) n = (long)FORCE_CLOSE_HOLD_MS_MIN;
+            if (n > (long)FORCE_CLOSE_HOLD_MS_MAX) n = (long)FORCE_CLOSE_HOLD_MS_MAX;
             value = std::to_string(n);
         }
 
