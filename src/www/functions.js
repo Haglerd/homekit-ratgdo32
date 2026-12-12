@@ -917,7 +917,6 @@ function setElementsFromStatus(status) {
                 document.getElementById(key).innerHTML = value + "&nbsp;Seconds";
                 break;
 
-            case "freeIramHeap":
             case "webRequests":
             case "webMaxResponseTime":
             case "openHistory":
