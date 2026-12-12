@@ -1459,6 +1459,85 @@ static constexpr uint32_t SEC1_LATE_ECHO_WINDOW_MS = 250;
 // the bit lingers after the door stops.
 static constexpr uint32_t SEC1_BEAM_HELD_MS = 10000;
 
+// sec1_process_message() case 0x3A (light & lock status). loopTask (Sec+1.0 RX).
+static void sec1_handle_light_lock(uint8_t value)
+{
+    // only use for real sec1 comms debugging, its just too chatty
+    // ESP_LOGD(TAG, "SEC1 RX 0x3A value: 0x%02X", value);
+
+    // upper nibble should be 0x5 or 0x1
+    // make sure 2 same in a row
+    // MJS 8/14/2025 during logging observed this situation
+
+    static uint8_t prevLightLock = 0xFF;  // for two-in-a-row detection
+    static uint8_t lastLightState = 0xff; // for change detection
+    if (TTCtimer.active())
+    {
+        // As we flash lights during TTC delay, avoid lots of updates to clients
+        ESP_LOGV(TAG, "Ignoring light/lock status change during time-to-close delay");
+        prevLightLock = lastLightState = 0xFF;
+        return;
+    }
+    else if (lastLightState == 0xFF)
+    {
+        // Force update of light state in any listening client
+        last_reported_garage_door.light = !garage_door.light;
+    }
+
+    if (value != prevLightLock)
+    {
+        prevLightLock = value;
+        return;
+    }
+
+    uint8_t lightState = bitRead(value, 2);
+    uint8_t lockState = !bitRead(value, 3);
+
+    // light state change?
+    if (lightState != lastLightState)
+    {
+        ESP_LOGI(TAG, "Light: %s (%s)", lightState ? "On" : "Off", timeString());
+        lastLightState = lightState;
+        notify_homekit_light((bool)lightState);
+        __atomic_store_n(&lightCmdPending, 0u, __ATOMIC_RELEASE);
+        // Force the web UI (SSE delta) to pick up the real light state.
+        last_reported_garage_door.light = !garage_door.light;
+        if (motionTriggers.bit.lightKey)
+        {
+            notify_homekit_motion(true);
+        }
+    }
+
+    // lock status
+    static uint8_t lastLockState = 0xff;
+    // lock state change?
+    if (lockState != lastLockState)
+    {
+        ESP_LOGI(TAG, "Remotes lock: %s (%s)", LOCK_STATE(lockState), timeString());
+        lastLockState = lockState;
+
+        if (lockState)
+        {
+            garage_door.current_lock = CURR_LOCKED;
+            garage_door.target_lock = TGT_LOCKED;
+        }
+        else
+        {
+            garage_door.current_lock = CURR_UNLOCKED;
+            garage_door.target_lock = TGT_UNLOCKED;
+        }
+        notify_homekit_target_lock(garage_door.target_lock);
+        notify_homekit_current_lock(garage_door.current_lock);
+        __atomic_store_n(&lockCmdPending, 0u, __ATOMIC_RELEASE);
+        // Force the web UI (SSE delta) to pick up the real lock state.
+        last_reported_garage_door.current_lock = (LockCurrentState)0xFF;
+        if (motionTriggers.bit.lockKey)
+        {
+            notify_homekit_motion(true);
+        }
+    }
+}
+
 void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
 {
     switch (key)
@@ -1797,80 +1876,7 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
     // light & lock
     case secplus1Codes::QueryLightLockStatus:
     {
-        // only use for real sec1 comms debugging, its just too chatty
-        // ESP_LOGD(TAG, "SEC1 RX 0x3A value: 0x%02X", value);
-
-        // upper nibble should be 0x5 or 0x1
-        // make sure 2 same in a row
-        // MJS 8/14/2025 during logging observed this situation
-
-        static uint8_t prevLightLock = 0xFF;  // for two-in-a-row detection
-        static uint8_t lastLightState = 0xff; // for change detection
-        if (TTCtimer.active())
-        {
-            // As we flash lights during TTC delay, avoid lots of updates to clients
-            ESP_LOGV(TAG, "Ignoring light/lock status change during time-to-close delay");
-            prevLightLock = lastLightState = 0xFF;
-            break;
-        }
-        else if (lastLightState == 0xFF)
-        {
-            // Force update of light state in any listening client
-            last_reported_garage_door.light = !garage_door.light;
-        }
-
-        if (value != prevLightLock)
-        {
-            prevLightLock = value;
-            break;
-        }
-
-        uint8_t lightState = bitRead(value, 2);
-        uint8_t lockState = !bitRead(value, 3);
-
-        // light state change?
-        if (lightState != lastLightState)
-        {
-            ESP_LOGI(TAG, "Light: %s (%s)", lightState ? "On" : "Off", timeString());
-            lastLightState = lightState;
-            notify_homekit_light((bool)lightState);
-            __atomic_store_n(&lightCmdPending, 0u, __ATOMIC_RELEASE);
-            // Force the web UI (SSE delta) to pick up the real light state.
-            last_reported_garage_door.light = !garage_door.light;
-            if (motionTriggers.bit.lightKey)
-            {
-                notify_homekit_motion(true);
-            }
-        }
-
-        // lock status
-        static uint8_t lastLockState = 0xff;
-        // lock state change?
-        if (lockState != lastLockState)
-        {
-            ESP_LOGI(TAG, "Remotes lock: %s (%s)", LOCK_STATE(lockState), timeString());
-            lastLockState = lockState;
-
-            if (lockState)
-            {
-                garage_door.current_lock = CURR_LOCKED;
-                garage_door.target_lock = TGT_LOCKED;
-            }
-            else
-            {
-                garage_door.current_lock = CURR_UNLOCKED;
-                garage_door.target_lock = TGT_UNLOCKED;
-            }
-            notify_homekit_target_lock(garage_door.target_lock);
-            notify_homekit_current_lock(garage_door.current_lock);
-            __atomic_store_n(&lockCmdPending, 0u, __ATOMIC_RELEASE);
-            // Force the web UI (SSE delta) to pick up the real lock state.
-            last_reported_garage_door.current_lock = (LockCurrentState)0xFF;
-            if (motionTriggers.bit.lockKey)
-            {
-                notify_homekit_motion(true);
-            }
-        }
+        sec1_handle_light_lock(value);
         break;
     }
     default:
