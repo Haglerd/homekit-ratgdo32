@@ -10,6 +10,16 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.112 (2026-12-11) — audit tidy-ups, no-file upload no longer restarts
+
+- **Upload page.** A POST to `/update` with no file attached restarted the device. It now answers 400 and does not restart. Updating from the web page, "Update from GitHub" and a plain multipart upload work as before.
+- **Door code tidy-ups, no behaviour change.** `door_command`, the Sec+1.0 message handler, the HomeKit health log and HomeKit setup were split into inlined helpers by moving code unchanged; auto-close and HomeKit health code moved into their own files (#170, #171, #172, #173, #175, #176, #181, #195, #196, #226; first slices of #168 and #169). Nothing changes in what is sent to the opener, when, or in force-close, auto-close and open-intent.
+- **Other tidy-ups, no behaviour change.** Shared helpers for duplicated code, named force-close hold limits (same values), dead code removed, cross-task flags read and written atomically, and one small script shared by the home and logs pages (#159, #160, #161, #163, #164, #166, #178, #179, #180, #184, #185, #194, #211, #225, #227).
+- **Left as is.** #165, #177 and #224: the code they call duplicated differs in ways that matter. #157 and the rest of #168/#169 (splitting the largest files further) cannot be done as pure code motion and are not in this build.
+- **Cost.** Flash +656 B and RAM +96 B on `ratgdo_esp32dev` against .111 (local build), mostly from the two new source files. Each page load makes one extra request for the shared script.
+- **Not run on hardware before release.** Two independent code reviews found no behaviour difference; builds for all three environments pass.
+- **Files**: `src/comms.cpp`, `src/comms.h`, `src/comms_auto_close.cpp`, `src/comms_internal.h`, `src/homekit.cpp`, `src/homekit_health.cpp`, `src/homekit_internal.h`, `src/log_rate_limit.h`, `src/config.cpp`, `src/config.h`, `src/log.cpp`, `src/ratgdo.cpp`, `src/ratgdo.h`, `src/drycontact.cpp`, `src/web.cpp`, `src/www/common.js`, `src/www/functions.js`, `src/www/logs.js`, `src/www/index.html`, `src/www/logs.html`, `build_web_content.py`.
+
 ### v3.4.4-forceclose.111 (2026-12-11) — backlog cleanup, four small fixes, Arduino core 3.3.13
 
 - **Auto-close hold.** Auto-close fired its force-close with a fixed 3500 ms hold; it now uses the configured hold for the active press mechanic, as the HomeKit tile does. No change when the 2-attempt hold is 3500 ms.
