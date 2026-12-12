@@ -301,28 +301,10 @@ bool helperVehicleThreshold(const std::string &key, const char *value, configSet
     return true;
 }
 
-bool helperVehicleHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleOccupancyHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleArrivingHomeKit(const std::string &key, const char *value, configSetting *action)
-{
-    userConfig->set(key, value);
-    enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
-    return true;
-}
-
-bool helperVehicleDepartingHomeKit(const std::string &key, const char *value, configSetting *action)
+// Shared by vehicleHomeKit and the three granular vehicle sensor settings:
+// save the key, then re-apply the vehicle accessories from the master toggle
+// (enable_service_homekit_vehicle reads the granular settings itself).
+bool helperVehicleAnyHomeKit(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
     enable_service_homekit_vehicle(userConfig->getVehicleHomeKit());
@@ -507,10 +489,10 @@ userSettings::userSettings()
         {cfg_obstFromStatus, {true, false, false, NULL}},
 #ifdef RATGDO32_DISCO
         {cfg_vehicleThreshold, {false, false, 100, helperVehicleThreshold}},                // call fn to set globals
-        {cfg_vehicleHomeKit, {false, false, false, helperVehicleHomeKit}},                  // call fn to enable/disable HomeKit accessories
-        {cfg_vehicleOccupancyHomeKit, {false, false, true, helperVehicleOccupancyHomeKit}}, // granular control for occupancy sensor
-        {cfg_vehicleArrivingHomeKit, {false, false, true, helperVehicleArrivingHomeKit}},   // granular control for arriving motion sensor
-        {cfg_vehicleDepartingHomeKit, {false, false, true, helperVehicleDepartingHomeKit}}, // granular control for departing motion sensor
+        {cfg_vehicleHomeKit, {false, false, false, helperVehicleAnyHomeKit}},                  // call fn to enable/disable HomeKit accessories
+        {cfg_vehicleOccupancyHomeKit, {false, false, true, helperVehicleAnyHomeKit}}, // granular control for occupancy sensor
+        {cfg_vehicleArrivingHomeKit, {false, false, true, helperVehicleAnyHomeKit}},   // granular control for arriving motion sensor
+        {cfg_vehicleDepartingHomeKit, {false, false, true, helperVehicleAnyHomeKit}}, // granular control for departing motion sensor
         {cfg_laserEnabled, {false, false, false, helperLaser}},
         {cfg_laserHomeKit, {false, false, true, helperLaser}}, // call fn to enable/disable HomeKit accessories
         {cfg_assistDuration, {false, false, 60, NULL}},
