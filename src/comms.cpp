@@ -1199,6 +1199,32 @@ void wallPlate_Emulation()
 // forceCloseGapTimer). Safe to call when no force-close is in flight (no-op).
 static void clear_force_close_state(const char *reason);
 
+// One measured open or close duration, from update_door_state() below.
+// A plausible one goes into the history ring, sets the median (whole
+// seconds) and is saved; an implausible one is dropped and its start time
+// cleared. what is "open" or "close" (log text only).
+// Always inlined: update_door_state() runs on the Sec+1.0/2.0 RX path, and a
+// called helper would add a stack frame under the log call.
+__attribute__((always_inline)) static inline void record_door_duration(DoorHistory &history, const char *nvram_key, const char *what,
+                                 uint32_t duration, _millis_t &start, uint32_t &medianSecs)
+{
+    if (DOOR_MIN_DURATION <= duration && duration <= DOOR_MAX_DURATION)
+    {
+        history.duration[history.count++ % DOOR_MAX_HISTORY] = duration;
+        uint32_t median = doorMedian(history.duration, std::min(history.count, DOOR_MAX_HISTORY));
+        medianSecs = (median + 500) / 1000; // round up/down to closest second
+        ESP_LOGI(TAG, "Door %s duration: %lums, History: %lums, %lums, %lums, %lums, %lums; Median: %lums (%s)",
+                 what, duration, doorHistoryAt(history, 2), doorHistoryAt(history, 3), doorHistoryAt(history, 4),
+                 doorHistoryAt(history, 5), doorHistoryAt(history, 6), median, timeString());
+        write_door_data(nvram_key, &history, sizeof(history));
+    }
+    else
+    {
+        start = 0;
+        ESP_LOGW(TAG, "Ignoring implausibly short or long %s duration: %lums (%s)", what, (uint32_t)duration, timeString());
+    }
+}
+
 void update_door_state(GarageDoorCurrentState current_state)
 {
     static _millis_t start_opening = 0;
@@ -1328,21 +1354,7 @@ void update_door_state(GarageDoorCurrentState current_state)
     else if (current_state == CURR_OPEN && garage_door.current_state == CURR_OPENING && start_opening > 0)
     {
         uint32_t duration = (uint32_t)(now - start_opening);
-        if (DOOR_MIN_DURATION <= duration && duration <= DOOR_MAX_DURATION)
-        {
-            openHistory.duration[openHistory.count++ % DOOR_MAX_HISTORY] = duration;
-            uint32_t median = doorMedian(openHistory.duration, std::min(openHistory.count, DOOR_MAX_HISTORY));
-            garage_door.openDuration = (median + 500) / 1000; // round up/down to closest second
-            ESP_LOGI(TAG, "Door open duration: %lums, History: %lums, %lums, %lums, %lums, %lums; Median: %lums (%s)",
-                     duration, openHistoryAt(2), openHistoryAt(3), openHistoryAt(4), openHistoryAt(5), openHistoryAt(6),
-                     median, timeString());
-            write_door_data(nvram_open_history, &openHistory, sizeof(openHistory));
-        }
-        else
-        {
-            start_opening = 0;
-            ESP_LOGW(TAG, "Ignoring implausibly short or long open duration: %lums (%s)", (uint32_t)duration, timeString());
-        }
+        record_door_duration(openHistory, nvram_open_history, "open", duration, start_opening, garage_door.openDuration);
     }
     else if (current_state == CURR_CLOSING && garage_door.current_state == CURR_OPEN)
     {
@@ -1352,21 +1364,7 @@ void update_door_state(GarageDoorCurrentState current_state)
     else if (current_state == CURR_CLOSED && garage_door.current_state == CURR_CLOSING && start_closing > 0)
     {
         uint32_t duration = (uint32_t)(now - start_closing);
-        if (DOOR_MIN_DURATION <= duration && duration <= DOOR_MAX_DURATION)
-        {
-            closeHistory.duration[closeHistory.count++ % DOOR_MAX_HISTORY] = duration;
-            uint32_t median = doorMedian(closeHistory.duration, std::min(closeHistory.count, DOOR_MAX_HISTORY));
-            garage_door.closeDuration = (median + 500) / 1000; // round up/down to closest second
-            ESP_LOGI(TAG, "Door close duration: %lums, History: %lums, %lums, %lums, %lums, %lums; Median: %lums (%s)",
-                     duration, closeHistoryAt(2), closeHistoryAt(3), closeHistoryAt(4), closeHistoryAt(5), closeHistoryAt(6),
-                     median, timeString());
-            write_door_data(nvram_close_history, &closeHistory, sizeof(closeHistory));
-        }
-        else
-        {
-            start_closing = 0;
-            ESP_LOGW(TAG, "Ignoring implausibly short or long close duration: %lums (%s)", (uint32_t)duration, timeString());
-        }
+        record_door_duration(closeHistory, nvram_close_history, "close", duration, start_closing, garage_door.closeDuration);
     }
     else if ((current_state == CURR_STOPPED && (start_opening > 0 || start_closing > 0)) ||
              (current_state == CURR_OPENING && garage_door.current_state == CURR_CLOSING) ||
