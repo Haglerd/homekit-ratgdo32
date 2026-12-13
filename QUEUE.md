@@ -120,3 +120,45 @@ Queue-hygiene pass after the .92 OTA. Code-verified each item's claimed status a
 The fork's bug fixes (R1-R4 in `audit-notes/UPSTREAM_CHERRY_PICK_PLAN.md`) are already shipped in the fork. Their upstream-applicability is tracked in audit-notes/ for awareness only — **fork work proceeds regardless of upstream interest**.
 
 **Hard rule:** No upstream PRs, no upstream issue filings, no cherry-picks to upstream. Issue #170 was filed historically; do not let it set precedent. Future agents reading this queue: if you find yourself drafting a `gh pr create --repo ratgdo/...`, STOP — that's not how this fork operates.
+
+### [P3] codebase-audit-2026-12-13-01 - comms.cpp: force-close hold-ms default 3500/7000 raw at 4 sites, no FORCE_CLOSE_HOLD_MS_DEFAULT in config.h
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#250
+**Acceptance:** A FORCE_CLOSE_HOLD_MS_DEFAULT constant (3500) and FORCE_CLOSE_HOLD_MS_SINGLE_DEFAULT (7000) are added to config.h and all four raw literals in comms.cpp replaced.
+**Notes:** `src/comms.cpp`. fcRetryHoldMs=3500 (line 2931) and forceCloseHoldMsCached=3500 (line 3295) initializers; fallback=3500u (line 3584) in comms_refresh_force_close_hold_ms; hold_ms=3500 after-MIN clamp (line 3778) in door_command_force_close. Single-hold fallback 7000u (line 3584) also raw. config.h already defines FORCE_CLOSE_HOLD_MS_MIN/MAX/SINGLE_MAX but no _DEFAULT constant. Bumping the default requires 4 edits in comms.cpp.
+
+### [P3] codebase-audit-2026-12-13-02 - comms_auto_close.cpp: doorOpenedAtMillis / autoCloseFiredThisCycle volatile-only across esp_timer/loopTask wit
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#251
+**Acceptance:** All cross-task read/writes of doorOpenedAtMillis and autoCloseFiredThisCycle use __atomic_* builtins, or a commit comment explicitly justifies why plain volatile is sufficient on the target ISA.
+**Notes:** `src/comms_auto_close.cpp`. Both variables are written from loopTask (comms.cpp:1355-1362) AND written+read from esp_timer Ticker (comms_auto_close.cpp:298-352). No __atomic_* used. Comment at line 357 defers atomic discipline explicitly: 'the audit doc explicitly prefers this cheap re-check.' Rest of the codebase uses __atomic_* for all cross-task flags. doorOpenedAtMillis is uint32_t (Xtensa-atomic at word level); autoCloseFiredThisCycle is bool both still lack ordering.
+
+### [P3] codebase-audit-2026-12-13-03 - web.cpp: SSE buffer-full skip-log rate-limit block (lastSkipLogMs / 60000UL) duplicated verbatim at two call s
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#252
+**Acceptance:** The two lastSkipLogMs / 60000UL rate-limit blocks are consolidated or the raw 60000UL replaced with a named constant at both sites.
+**Notes:** `src/web.cpp`. Identical `static uint32_t lastSkipLogMs=0` / `(nowMs-lastSkipLogMs) 60000UL` guard blocks at lines 574-581 (availableForWrite() skip path) and 647-654 (EAGAIN lwip_send skip path). SSE_DAMPENER_WINDOW_MS=60000 is defined at line 351 but neither site references it. The two statics are independent (different scopes) but the raw 60000UL means a future window-tuning requires two changes.
+
+### [P3] codebase-audit-2026-12-13-04 - homekit_health.cpp: inner #ifndef ESP8266 on line 60 is dead nesting inside the outer guard at line 55
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#253
+**Acceptance:** The inner #ifndef ESP8266 on line 60 and its matching #endif at line 124 are removed; the guarded declarations fold into the outer guard's scope.
+**Notes:** `src/homekit_health.cpp`. homekit_health.cpp:55 opens an outer `#ifndef ESP8266` that closes at line 752. Line 60 immediately opens another `#ifndef ESP8266` (always-true within the outer) that closes at line 124, guarding healthTickerMux, the HOMEKIT_HEALTH_INTERVAL_FAST_MS/FAST_DURATION_MS constexprs, currentHealthIntervalMs, fastModeEntryMs, lastTickMs, and the arm-fail counters. The inner condition can never differ from the outer; it is dead preprocessor nesting that could confuse readers and static-analysis tools.
+
+### [P3] codebase-audit-2026-12-13-05 - homekit_health.cpp: homekit_health_retry_arm_if_failed uses inline 60-second rate-limit instead of log_rate_li
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#254
+**Acceptance:** Either log_rate_limit.h is extended to accept a window-ms parameter and the retry-arm site uses it, or the bare 60000U is replaced with a named constant and the pattern is documented.
+**Notes:** `src/homekit_health.cpp`. homekit_health_retry_arm_if_failed() (line 704) has ad-hoc `static uint32_t lastRetryLoggedMs=0` / bare `60000U` rate-limiter at lines 716-734. log_rate_limit.h is already included (line 43) and provides log_window_due / log_window_logged used at 4 call sites in comms.cpp and homekit.cpp. The helper hardcodes LOG_WINDOW_MS=5000 so direct reuse requires a window parameter. The 60000U is a bare magic constant not matching any existing named constant.
+
+### [P3] codebase-audit-2026-12-13-06 - comms.cpp: raw 3000 ms door-moving watchdog timeout at two call sites, same comment duplicated, no named const
+**Status:** queued
+**Source:** codebase-audit 2026-12-13 (Pi cron)
+**Issue:** Haglerd/homekit-ratgdo32#255
+**Acceptance:** A named constant (e.g. DOOR_MOVING_WATCHDOG_MS=3000) replaces the raw 3000 at comms.cpp:3894 and comms.cpp:3949.
+**Notes:** `src/comms.cpp`. checkDoorMoving.once_ms(3000, ...) at lines 3894 (close path) and 3949 (open path) each carry an identical comment: '3000 (was 2000, from upstream e92b8a5): the Sec+1.0 home unit measures 1.65-1.93 s'. No named constant. DOOR_CMD_DEBOUNCE_MS=3000 at line 354 is a different concept (command debounce). Bumping the watchdog value requires two changes plus updating both comment copies.
