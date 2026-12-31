@@ -95,10 +95,31 @@ bool setDeviceName(const std::string &key, const char *name, configSetting *acti
     return true;
 }
 
+// Parse a posted integer setting. False (and out untouched) unless the whole
+// string is a base-10 number within [lo, hi]. /setgdo passes raw POST text to
+// the helpers below, and std::stoi() throws on empty or non-numeric input,
+// which nothing catches, so the firmware aborted.
+static bool parse_int_setting(const std::string &key, const char *value, int lo, int hi, int &out)
+{
+    char *end = nullptr;
+    errno = 0;
+    const long n = value ? strtol(value, &end, 10) : 0;
+    if (!value || end == value || *end != '\0' || errno == ERANGE || n < lo || n > hi)
+    {
+        ESP_LOGW(TAG, "Invalid value for %s, expected %d to %d", key.c_str(), lo, hi);
+        return false;
+    }
+    out = (int)n;
+    return true;
+}
+
 bool helperWiFiPower(const std::string &key, const char *value, configSetting *action)
 {
+    int power;
+    if (!parse_int_setting(key, value, 0, WIFI_POWER_MAX, power))
+        return false;
     // Only reboot if value has changed
-    if (std::get<int>(action->value) != std::stoi(value))
+    if (std::get<int>(action->value) != power)
     {
         ESP_LOGI(TAG, "Setting WiFi power to: %s", value);
         userConfig->set(key, value);
@@ -114,8 +135,11 @@ bool helperWiFiPower(const std::string &key, const char *value, configSetting *a
 
 bool helperWiFiPhyMode(const std::string &key, const char *value, configSetting *action)
 {
+    int mode; // 0 = auto, 1 = 802.11b, 2 = 802.11g, 3 = 802.11n
+    if (!parse_int_setting(key, value, 0, 3, mode))
+        return false;
     // Only reboot if value has changed
-    if (std::get<int>(action->value) != std::stoi(value))
+    if (std::get<int>(action->value) != mode)
     {
         ESP_LOGI(TAG, "Setting WiFi mode to: %s", value);
         userConfig->set(key, value);
@@ -152,7 +176,10 @@ bool helperLEDidle(const std::string &key, const char *value, configSetting *act
 
 bool helperMotionTriggers(const std::string &key, const char *value, configSetting *action)
 {
-    uint8_t triggers = (uint8_t)std::stoi(value);
+    int parsed;
+    if (!parse_int_setting(key, value, 0, UINT8_MAX, parsed)) // bitset, see motionTriggers
+        return false;
+    uint8_t triggers = (uint8_t)parsed;
     // Only reboot if need for motion sensor accessory changes...
     // action->reboot = (((triggers == 0) && (motionTriggers.asInt != 0)) || ((triggers != 0) && (motionTriggers.asInt == 0)));
     motionTriggers.asInt = triggers;
@@ -295,9 +322,13 @@ bool helperBuiltInTTC(const std::string &key, const char *value, configSetting *
 #ifdef RATGDO32_DISCO
 bool helperVehicleThreshold(const std::string &key, const char *value, configSetting *action)
 {
+    int cm;
+    // vehicleThresholdDistance is int16_t millimeters, so more would wrap negative
+    if (!parse_int_setting(key, value, 0, INT16_MAX / 10, cm))
+        return false;
     userConfig->set(key, value);
     // set globals so takes effect immediately
-    vehicleThresholdDistance = (uint32_t)std::stoi(value) * 10; // convert centimeters to millimeters
+    vehicleThresholdDistance = (int16_t)(cm * 10); // convert centimeters to millimeters
     return true;
 }
 

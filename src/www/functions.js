@@ -1487,14 +1487,12 @@ async function setGDO(...args) {
         }
         const formData = new FormData();
         for (let i = 0; i < args.length; i = i + 2) {
+            // The credentials value holds the plain-text password and its hash, never log it.
+            const redact = (args[i] == "credentials");
             // Only transmit setting if value has changed
-            if (args[i] == "credentials") {
-                console.log(`Key: ${args[i]}, Current Value: REDACTED`);
-            } else {
-                console.log(`Key: ${args[i]}, Current Value: ${serverStatus[args[i]]}`);
-            }
+            console.log(`Key: ${args[i]}, Current Value: ${redact ? "REDACTED" : serverStatus[args[i]]}`);
             if ((serverStatus[args[i]] != undefined) && (serverStatus[args[i]] != args[i + 1])) {
-                console.log(`Set: ${args[i]} to: ${args[i + 1]}`);
+                console.log(`Set: ${args[i]} to: ${redact ? "REDACTED" : args[i + 1]}`);
                 formData.append(args[i], args[i + 1]);
                 // Local copy of server status will be updated when server later reports status.
                 // serverStatus[args[i]] = args[i + 1];
@@ -1557,7 +1555,6 @@ async function changePassword() {
     const www_realm = "RATGDO Login Required";
     // MD5() function expects a Uint8Array typed ArrayBuffer...
     const passwordHash = MD5((new TextEncoder).encode(www_username + ":" + www_realm + ":" + newPW.value));
-    console.log("Set new credentials to: " + passwordHash);
     await setGDO("credentials", JSON.stringify({
         username: www_username,
         credentials: passwordHash,
