@@ -1,0 +1,70 @@
+--- HomeSpan.cpp
++++ HomeSpan.cpp
+@@ -259,6 +259,8 @@
+     HAPClient::pairStatus=pairState_M1;                                      // reset starting PAIR STATE (which may be needed if Accessory failed in middle of pair-setup)    
+ 
+     LOG2("=======================================\n");
++    extern void hap_client_opened(const void *client, int number, const char *ip);    // homekit-ratgdo32 fork patch (hap_client_log.patch)
++    hap_client_opened(&*it,it->clientNumber,it->client.remoteIP().toString().c_str());
+     LOG1("** Client #%d Connected (%lu sec): %s\n",it->clientNumber,millis()/1000,it->client.remoteIP().toString().c_str());
+     LOG2("\n");
+   }
+@@ -267,6 +269,7 @@
+   currentClient=hapList.begin();
+ 
+   while(currentClient!=hapList.end()){
++    errno=0;                                                                 // homekit-ratgdo32 fork patch: stays 0 if peer sent FIN, else set by recv() in connected()
+     if(currentClient->client.connected()){                                   // if the client is connected
+       if(currentClient->client.available()){                                 // if client has data available
+         homeSpan.lastClientIP=currentClient->client.remoteIP().toString();   // store IP Address for web logging
+@@ -277,6 +280,9 @@
+         triggerStatus=HS_PAIRED;
+       currentClient++;
+     } else {
++      int closeErr=errno;                                                    // homekit-ratgdo32 fork patch: must be read before anything else can change it
++      extern void hap_client_closed(const void *client, bool closedByUs, int err, bool verified);
++      hap_client_closed(&*currentClient,currentClient->client.fd()<0,closeErr,currentClient->cPair!=NULL);
+       LOG1("** Client #%d DISCONNECTED (%lu sec)\n",currentClient->clientNumber,millis()/1000);
+       clearNotify(&*currentClient);                                          // clear all notification requests for this connection
+       currentClient=hapList.erase(currentClient);                            // remove HAPClient connection
+--- HAP.cpp
++++ HAP.cpp
+@@ -256,6 +256,9 @@
+ 
+ int HAPClient::notFoundError(){
+ 
++  extern void hap_client_note_close(const void *client, const char *reason);    // homekit-ratgdo32 fork patch (hap_client_log.patch)
++  hap_client_note_close(this,"sent HTTP 404");
++
+   char s[]="HTTP/1.1 404 Not Found\r\n\r\n";
+   LOG2("\n>>>>>>>>>> ");
+   LOG2(client.remoteIP());
+@@ -274,6 +277,9 @@
+ 
+ int HAPClient::badRequestError(){
+ 
++  extern void hap_client_note_close(const void *client, const char *reason);    // homekit-ratgdo32 fork patch (hap_client_log.patch)
++  hap_client_note_close(this,"sent HTTP 400");
++
+   char s[]="HTTP/1.1 400 Bad Request\r\n\r\n";
+   LOG2("\n>>>>>>>>>> ");
+   LOG2(client.remoteIP());
+@@ -291,6 +297,9 @@
+ //////////////////////////////////////
+ 
+ int HAPClient::unauthorizedError(){
++
++  extern void hap_client_note_close(const void *client, const char *reason);    // homekit-ratgdo32 fork patch (hap_client_log.patch)
++  hap_client_note_close(this,"sent HTTP 470");
+ 
+   char s[]="HTTP/1.1 470 Connection Authorization Required\r\n\r\n";
+   LOG2("\n>>>>>>>>>> ");
+@@ -1446,6 +1455,8 @@
+ 
+   for(HAPClient &hc : homeSpan.hapList){
+     if(id==NULL || (hc.cPair && !memcmp(id,hc.cPair->ID,hap_controller_IDBYTES))){
++      extern void hap_client_note_close(const void *client, const char *reason);  // homekit-ratgdo32 fork patch (hap_client_log.patch)
++      hap_client_note_close(&hc,"pairing removed");
+       LOG1("*** Terminating Client #%d\n",hc.clientNumber);
+       hc.client.stop();
+     }

@@ -7,10 +7,14 @@
 #     applied against the vendored HomeSpan TempBuffer ctor in HAP.cpp.
 #     Without it, low-heap HomeKit requests crash on the TempBuffer ctor
 #     (observed .84 crash 2026-05-17 08:20 CDT at free=324 B).
+#   - hap_client_log.patch — calls the hap_client_*() hooks in
+#     src/homekit_health.cpp so HomeKit connects/disconnects, and which side
+#     closed, reach syslog. HomeSpan only prints them to serial.
 #
 # Copyright (c) 2024-25 David Kerr, https://github.com/dkerr64
 #
 import os
+import subprocess
 
 Import("env")
 #print(env['PROJECT_PACKAGES_DIR']);
@@ -30,7 +34,28 @@ else:
     libdeps = env['PROJECT_LIBDEPS_DIR']
     pio_env = env['PIOENV']  # e.g. "ratgdo_esp32dev"
 
-    hap_path = os.path.join(libdeps, pio_env, "HomeSpan", "src", "HAP.cpp")
-    hap_patch = os.path.join(repo_root, "hap_heap_gate.patch")
-    if os.path.exists(hap_path) and os.path.exists(hap_patch):
-        os.system("patch -N -p0 " + hap_path + " " + hap_patch)
+    src_dir = os.path.join(libdeps, pio_env, "HomeSpan", "src")
+
+    # (patch file, patched file, text that proves the patch is in)
+    # hap_heap_gate.patch holds one file; hap_client_log.patch holds two, named
+    # relative to src_dir, so both run from there.
+    patches = [
+        ("hap_heap_gate.patch", "HAP.cpp", "hap_client_refused(this)"),
+        ("hap_client_log.patch", "HomeSpan.cpp", "hap_client_closed(&*currentClient"),
+        ("hap_client_log.patch", "HAP.cpp", "hap_client_note_close(this"),
+    ]
+    if os.path.isdir(src_dir):
+        def missing():
+            out = []
+            for name, target, marker in patches:
+                with open(os.path.join(src_dir, target), encoding="utf-8", errors="replace") as f:
+                    if marker not in f.read():
+                        out.append(name)
+            return list(dict.fromkeys(out))
+
+        for name in missing():
+            subprocess.call(["patch", "-N", "-p0", "-i", os.path.join(repo_root, name)], cwd=src_dir)
+        # A failed hunk would otherwise ship a build without the patch.
+        if missing():
+            print("ERROR: HomeSpan patches did not apply: %s" % ", ".join(missing()))
+            env.Exit(1)
