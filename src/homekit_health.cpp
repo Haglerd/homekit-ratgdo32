@@ -758,7 +758,9 @@ void homekit_health_ticker_get_status(bool *outActive, uint32_t *outArmCount, ui
  * hap_client_log.patch and hap_heap_gate.patch, so the signatures here must
  * match the extern declarations in those patches.
  *
- * All calls come from the HomeSpan poll task, so the table needs no lock.
+ * No lock: calls come from the HomeSpan poll task, except note_close during an
+ * unpair from the web page (loopTask). That can at worst log a wrong or missing
+ * reason just before the reboot. Clients are compared, never dereferenced.
  * Entries are keyed by the HAPClient address, not the socket number: a new
  * connection can reuse the number before the old one is reported closed.
  */
@@ -834,10 +836,17 @@ void hap_client_closed(const void *client, bool closedByUs, int err, bool verifi
     HapClientStat *c = hap_client_find(client);
     const char *by;
     const char *why;
-    if (closedByUs)
+    if (closedByUs && c && c->closeReason)
     {
         by = "ratgdo";
-        why = (c && c->closeReason) ? c->closeReason : "send failed or timed out";
+        why = c->closeReason;
+    }
+    else if (closedByUs)
+    {
+        // The Arduino client closes its own socket when a send fails, also when
+        // the hub or the network had already dropped it, so do not blame a side.
+        by = "unclear";
+        why = "send or receive failed";
     }
     else if (err == 0)
     {

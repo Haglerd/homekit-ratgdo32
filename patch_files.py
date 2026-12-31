@@ -44,7 +44,10 @@ else:
         ("hap_client_log.patch", "HomeSpan.cpp", "hap_client_closed(&*currentClient"),
         ("hap_client_log.patch", "HAP.cpp", "hap_client_note_close(this"),
     ]
-    if os.path.isdir(src_dir):
+    if not os.path.isdir(src_dir):
+        print("ERROR: HomeSpan source not found, cannot patch: %s" % src_dir)
+        env.Exit(1)
+    else:
         def missing():
             out = []
             for name, target, marker in patches:
@@ -53,9 +56,10 @@ else:
                         out.append(name)
             return list(dict.fromkeys(out))
 
-        for name in missing():
-            subprocess.call(["patch", "-N", "-p0", "-i", os.path.join(repo_root, name)], cwd=src_dir)
+        # A rejected hunk gives a non-zero exit code even if the marker text went in.
+        failed = [name for name in missing()
+                  if subprocess.call(["patch", "-N", "-p0", "-i", os.path.join(repo_root, name)], cwd=src_dir) != 0]
         # A failed hunk would otherwise ship a build without the patch.
-        if missing():
-            print("ERROR: HomeSpan patches did not apply: %s" % ", ".join(missing()))
+        if failed or missing():
+            print("ERROR: HomeSpan patches did not apply: %s" % ", ".join(failed or missing()))
             env.Exit(1)
