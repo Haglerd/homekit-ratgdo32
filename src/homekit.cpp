@@ -777,7 +777,8 @@ void WiFiGotIP(WiFiEvent_t event, WiFiEventInfo_t info)
         // request on loopTask never sees it half built.
         if (userConfig->getEnableIPv6())
         {
-            char list[IPV6_ADDRESSES_SIZE] = "";
+            static char list[IPV6_ADDRESSES_SIZE]; // static: this task has a 4 KB stack and is the only user
+            list[0] = '\0';
             esp_ip6_addr_t if_ip6[LWIP_IPV6_NUM_ADDRESSES];
             int nIPv6 = esp_netif_get_all_preferred_ip6(WiFi.STA.netif(), if_ip6);
             ESP_LOGI(TAG, "Total IPv6 addresses: %d", nIPv6);
