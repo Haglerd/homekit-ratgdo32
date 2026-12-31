@@ -10,6 +10,18 @@ All notable changes to `homekit-ratgdo32` will be documented in this file. This 
 
 This section documents changes specific to the `Haglerd/homekit-ratgdo32` fork. Upstream changes are listed in the `v3.x.x` section below; the fork tracks upstream and adds these on top.
 
+### v3.4.4-forceclose.113 (2026-12-31) — HomeKit disconnect logging, settings crash and password logging fixes, queue clean-up
+
+- **HomeKit connection log (#275).** Every HomeKit connect and disconnect is logged with which side closed it (hub, network, ratgdo, or unclear) and why, how long it lasted, and how many requests were held back by low memory. For finding out why the hub stops reading for hours; it does not fix that.
+- **Bad settings values.** An empty or non-numeric WiFi power, WiFi mode, motion trigger or vehicle threshold value sent to the settings endpoint restarted the device. It is now rejected.
+- **Passwords in logs.** The boot log no longer prints the web password hash, and changing the password no longer prints the new password in the browser console.
+- **Small fixes.** Door times are saved without holding the status lock; the IPv6 list is never read half built; the static-IP gateway check frees its task and socket; a bad serial setup frame no longer stalls the door loop for 12 seconds; choosing a WiFi network in setup mode no longer needs free heap; a serial WiFi scan that finds nothing turns logging back on; the auto-recover "giving up" warning is logged once.
+- **Logging.** Lost syslog lines are counted as `syslogDrops` in the health log (#264). A door or light press byte seen on the Sec+1.0 bus is logged at INFO (#260).
+- **Web pages.** The time zone list loads once instead of being polled for; the remaining GitHub links point at this fork.
+- **Tidy-ups with no behaviour change.** Dead code, repeated constants and duplicate declarations (#250, #252, #253, #254, #255). Force-close and auto-close changes are named constants with the same values.
+- **Left out on purpose.** #251 (auto-close state, needs a door test), the HomeKit accessory and `/status.json` memory clean-ups (they would blur the #275 evidence), and splitting the largest functions.
+- **Not run on hardware before release.**
+
 ### v3.4.4-forceclose.112 (2026-12-11) — audit tidy-ups, no-file upload no longer restarts
 
 - **Upload page.** A POST to `/update` with no file attached restarted the device. It now answers 400 and does not restart. Updating from the web page, "Update from GitHub" and a plain multipart upload work as before.
