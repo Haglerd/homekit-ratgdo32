@@ -184,11 +184,6 @@ inline char *add_bool(char *s, const char *end, const char *k, bool v)
 #define JSON_ADD_STR(k, v) _json_p = add_str(_json_p, _json_end, k, v)
 #define JSON_ADD_BOOL(k, v) _json_p = add_bool(_json_p, _json_end, k, v)
 #define JSON_ADD_RAW(k, v) _json_p = add_str(_json_p, _json_end, k, v, true)               // value added without surrounding quotes
-#define JSON_INSERT_COMMA_NL() _json_p = add_str(_json_p, _json_end, nullptr, ",\n", true) // insert a comma newline
-#define JSON_START_OBJ(k) _json_p = add_str(_json_p, _json_end, k, "{\n", true, false)     // added without surrounding quotes and no comma newline
-#define JSON_END_OBJ() _json_p = add_str(_json_p, _json_end, nullptr, "\n}", true)         // close curly without quotes and with comma newline
-#define JSON_START_ARRAY(k) _json_p = add_str(_json_p, _json_end, k, "[\n", true, false)   // added without surrounding quotes and no comma newline
-#define JSON_END_ARRAY() _json_p = add_str(_json_p, _json_end, nullptr, "\n]", true)       // close array without quotes and with comma newline
 
 // Change-only variants used by the SSE delta path. The cached "old value"
 // is committed only if the write actually landed (the bounded writers

@@ -116,7 +116,6 @@ uint32_t free_iram_at_boot = 0;
 uint32_t free_iram = (1024 * 1024);
 uint32_t min_iram = (1024 * 1024);
 #endif // MMU_IRAM_HEAP
-_millis_t next_heap_check = 0;
 #define MIN_FREE_HEAP (1024 * 4)
 #define FREE_HEAP_CHECK_MS 1000
 

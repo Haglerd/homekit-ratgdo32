@@ -59,19 +59,6 @@ std::multiset<wifiNet_t, decltype(&wifiNetsCmp)> wifiNets(&wifiNetsCmp);
 
 static bool softAPinitialized = false;
 
-char *getServiceName(char *service_name, size_t max)
-{
-    const char *ssid_prefix = "RATGDO_";
-#ifdef ESP8266
-    snprintf(service_name, max, "%s%06X", ssid_prefix, ESP.getChipId());
-#else
-    uint8_t mac[6];
-    Network.macAddress(mac);
-    snprintf(service_name, max, "%s%02X%02X%02X", ssid_prefix, mac[3], mac[4], mac[5]);
-#endif
-    return service_name;
-}
-
 const char *encryptionToString(uint16_t e)
 {
     // static char *str[16];

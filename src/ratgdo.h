@@ -49,15 +49,10 @@
 #include "utilities.h"
 #include "../lib/ratgdo/log.h"
 
-#define DEVICE_NAME "homekit-ratgdo"
-#define MANUF_NAME "ratCloud llc"
-#define SERIAL_NUMBER "0P3ND00R"
 #ifdef ESP8266
 #define MODEL_NAME "ratgdo_v2.5"
-#define CHIP_FAMILY "ESP8266"
 #else
 #define MODEL_NAME "ratgdo_32"
-#define CHIP_FAMILY "ESP32"
 #endif
 
 #ifdef ESP8266
@@ -216,7 +211,7 @@ extern "C" uint32_t free_iram_at_boot;
 #endif
 
 #define MOTION_TIMER_DURATION 5000  // how long to keep HomeKit motion sensor active for
-#define LED_BLINK_INTERVAL 5 * 1000 // time between each "alive and working" LED blink
+#define LED_BLINK_INTERVAL (5 * 1000) // time between each "alive and working" LED blink
 
 struct __attribute__((aligned(4))) GarageDoor
 {

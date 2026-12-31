@@ -83,9 +83,6 @@ volatile bool isPaired = false;
 #endif // ESP8266
 
 #ifdef CRASH_DEBUG
-// Default arg comes from comms.h (already included above) — repeating it
-// here is ill-formed C++ [dcl.fct.default].
-extern void delayFnCall(uint32_t ms, void (*callback)(), bool preempt_force_close);
 void testDelayFn(const char *buf)
 {
     delayFnCall(5000, (void (*)())NULL);
@@ -1332,8 +1329,7 @@ void setup_homekit()
     homeSpan.setSketchVersion(AUTO_VERSION);
     homeSpan.setHostNameSuffix("");
     homeSpan.setPortNum(5556);
-    // We will manage LED flashing ourselves
-    // homeSpan.setStatusPin(LED_BUILTIN);
+    // We manage LED flashing ourselves, so no homeSpan.setStatusPin()
     homeSpan.enableAutoStartAP();
     homeSpan.setApFunction(start_soft_ap);
 

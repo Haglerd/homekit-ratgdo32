@@ -83,13 +83,6 @@ static const char *TAG = "ratgdo-http";
 // This is used for CSS, JS and IMAGE file types.  Set to 30 days !!
 #define CACHE_CONTROL (60 * 60 * 24 * 30)
 
-#ifndef ESP8266
-// log-audit-010: adaptive HomeKit-health-sampler cadence lives in homekit.cpp;
-// /heap surfaces the active cadence so a client can correlate diagnostics
-// without having to derive cadence from log timestamps.
-extern volatile uint32_t currentHealthIntervalMs;
-#endif
-
 // Forward declare the internal URI handling functions...
 void handle_reset();
 void handle_reconnect_homekit();
@@ -503,6 +496,8 @@ struct ActiveRequest
 ActiveRequest activeRequests[MAX_CONCURRENT_REQUESTS];
 int activeRequestCount = 0;
 
+// At most one "clientWrite skipped" line per this long, per skip path.
+static constexpr uint32_t SSE_SKIP_LOG_MS = 60000;
 #define CLIENT_WRITE_TIMEOUT 500
 // v24: maximum time a single SSE clientWrite is allowed to spend in
 // client.write before we give up + report the slow channel. Was
@@ -573,7 +568,7 @@ SseWriteResult clientWriteEx(WiFiClient client, const char *data)
         sseBufferFullSkips++;
         static uint32_t lastSkipLogMs = 0;
         uint32_t nowMs = (uint32_t)_millis();
-        if ((uint32_t)(nowMs - lastSkipLogMs) > 60000UL || lastSkipLogMs == 0)
+        if ((uint32_t)(nowMs - lastSkipLogMs) > SSE_SKIP_LOG_MS || lastSkipLogMs == 0)
         {
             ESP_LOGD(TAG, "SSE clientWrite skipped — buffer full (need %u, have %d) [%lu total skips]",
                      (unsigned)len, avail, (unsigned long)sseBufferFullSkips);
@@ -646,7 +641,7 @@ SseWriteResult clientWriteEx(WiFiClient client, const char *data)
                 sseBufferFullSkips++;
                 static uint32_t lastSkipLogMs = 0;
                 uint32_t nowMs = (uint32_t)_millis();
-                if ((uint32_t)(nowMs - lastSkipLogMs) > 60000UL || lastSkipLogMs == 0)
+                if ((uint32_t)(nowMs - lastSkipLogMs) > SSE_SKIP_LOG_MS || lastSkipLogMs == 0)
                 {
                     ESP_LOGD(TAG, "SSE clientWrite skipped — lwip_send EAGAIN (need %u) [%lu total skips]",
                              (unsigned)len, (unsigned long)sseBufferFullSkips);
@@ -1309,10 +1304,6 @@ static bool isAuthAllowedForIP(const IPAddress &ip)
 #else
 String *ratgdoAuthenticate(HTTPAuthMethod mode, String enteredUsernameOrReq, String extraParams[])
 {
-    // ESP_LOGI(TAG, "Auth method: %d", mode);                // DIGEST_AUTH
-    // ESP_LOGI(TAG, "User: %s", enteredUsernameOrReq);       // Username
-    // ESP_LOGI(TAG, "Param 0: %s", extraParams[0].c_str());  // Realm
-    // ESP_LOGI(TAG, "Param 1: %s", extraParams[1].c_str());  // URI
     // Only Digest is ever requested (requestAuthentication(DIGEST_AUTH)). The
     // core passes any other non-empty Authorization header here as OTHER_AUTH
     // and treats a non-null return as success without checking a password, so
@@ -2611,7 +2602,6 @@ bool helperUpdateUnderway(const std::string &key, const char *value, configSetti
     // null terminate the strings (at closing quote).
     *endMd5 = (char)0;
     *endUuid = (char)0;
-    // ESP_LOGI(TAG,"MD5: %s, UUID: %s, Size: %d", md5, uuid, atoi(size));
     // save values...
     strlcpy(firmwareMD5, md5, sizeof(firmwareMD5));
     firmwareSize = atoi(size);
@@ -3745,9 +3735,6 @@ void SSEBroadcastState(const char *data, BroadcastType type)
     if (!web_setup_done)
         return;
 
-    // Flash LED to signal activity
-    // led.flash(FLASH_MS);
-
     // if nothing subscribed, then return
     if (subscriptionCount == 0)
         return;
@@ -3959,9 +3946,6 @@ void handle_firmware_upload()
         ESP_LOGI(TAG, "Available space for upload: %lu", maxSketchSpace);
         ESP_LOGI(TAG, "Firmware size: %s", (firmwareSize > 0) ? std::to_string(firmwareSize).c_str() : "Unknown");
         ESP_LOGI(TAG, "Flash chip speed %d MHz", ESP.getFlashChipSpeed() / 1000000);
-        // struct eboot_command ebootCmd;
-        // eboot_command_read(&ebootCmd);
-        // ESP_LOGI(TAG, "eboot_command: 0x%08X 0x%08X [0x%08X 0x%08X 0x%08X (%d)]", ebootCmd.magic, ebootCmd.action, ebootCmd.args[0], ebootCmd.args[1], ebootCmd.args[2], ebootCmd.args[2]);
         if (firmwareSize > maxSketchSpace)
         {
             ESP_LOGE(TAG, "Firmware size is larger than available OTA upload space");
@@ -4011,8 +3995,6 @@ void handle_firmware_upload()
         }
         else if (strlen(firmwareMD5) > 0)
         {
-            // uncomment for testing...
-            // char firmwareMD5[] = "675cbfa11d83a792293fdc3beb199cXX";
             ESP_LOGI(TAG, "Expected MD5: %s", firmwareMD5);
             Update.setMD5(firmwareMD5);
             if (firmwareSize > 0)

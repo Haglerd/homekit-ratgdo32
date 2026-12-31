@@ -131,6 +131,8 @@ extern void homekit_health_arm_fast_mode_if_low(uint32_t freeHeap, uint32_t maxB
 extern void homekit_health_retry_arm_if_failed(uint32_t freeHeap, uint32_t maxBlock);
 extern void homekit_health_ticker_get_status(bool *outActive, uint32_t *outArmCount, uint32_t *outLastFailedMs);
 extern volatile bool homekitHealthTicker_armFailed;
+// Active health-sampler cadence (homekit_health.cpp), reported by /heap.
+extern volatile uint32_t currentHealthIntervalMs;
 
 extern char ipv6_addresses[];
 

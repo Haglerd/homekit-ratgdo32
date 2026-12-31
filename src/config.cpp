@@ -180,8 +180,6 @@ bool helperMotionTriggers(const std::string &key, const char *value, configSetti
     if (!parse_int_setting(key, value, 0, UINT8_MAX, parsed)) // bitset, see motionTriggers
         return false;
     uint8_t triggers = (uint8_t)parsed;
-    // Only reboot if need for motion sensor accessory changes...
-    // action->reboot = (((triggers == 0) && (motionTriggers.asInt != 0)) || ((triggers != 0) && (motionTriggers.asInt == 0)));
     motionTriggers.asInt = triggers;
     userConfig->set(cfg_motionTriggers, motionTriggers.asInt);
     // enable HomeKit motion service (in case not already done);
@@ -219,9 +217,9 @@ bool helperNTPServer(const std::string &key, const char *value, configSetting *a
     // Validate that NTP server is not empty or whitespace only
     if (value == nullptr || strlen(value) == 0 || strspn(value, " \t\r\n") == strlen(value))
     {
-        ESP_LOGW(TAG, "Invalid NTP server value, defaulting to pool.ntp.org");
-        userConfig->set(key, "pool.ntp.org");
-        value = "pool.ntp.org";
+        ESP_LOGW(TAG, "Invalid NTP server value, defaulting to " NTP_SERVER);
+        userConfig->set(key, NTP_SERVER);
+        value = NTP_SERVER;
     }
     else
     {
@@ -378,14 +376,6 @@ bool helperHomeSpanCLI(const std::string &key, const char *value, configSetting 
     return true;
 }
 
-// Forward declarations for HomeKit accessory enable/disable functions
-extern bool enable_service_homekit_light(bool enable);
-extern bool enable_service_homekit_motion_sensor(bool enable);
-// HK-FC (fork addition): runtime add/remove of the force-close
-// GarageDoorOpener accessory + cache-refresh for forceCloseHoldMs.
-extern bool enable_service_homekit_force_close(int mode);
-extern void comms_refresh_force_close_hold_ms();
-
 bool helperLightHomeKit(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -432,7 +422,6 @@ bool helperForceCloseHoldMs(const std::string &key, const char *value, configSet
 // cache. The cached flag is read by send_force_close_release_then_maybe_retry
 // to decide whether to fire attempt 2 (false → legacy 2-attempt) or
 // terminate after the first press's release (true → single continuous hold).
-extern void comms_refresh_force_close_single_hold();
 bool helperForceCloseSingleHold(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -475,7 +464,7 @@ userSettings::userSettings()
     char *timezoneBuf = static_cast<char *>(malloc(64));
     *timezoneBuf = (char)0;
     char *ntpServerBuf = static_cast<char *>(malloc(64));
-    strlcpy(ntpServerBuf, "pool.ntp.org", 64);
+    strlcpy(ntpServerBuf, NTP_SERVER, 64);
     char *usernameBuf = static_cast<char *>(malloc(32));
     strlcpy(usernameBuf, "admin", 32);
     char *credentialsBuf = static_cast<char *>(malloc(36));
@@ -574,34 +563,15 @@ userSettings::userSettings()
         // `true` deserializes as int 1 (companion) automatically.
         {cfg_forceCloseHomeKit,       {false, false, (int)0, helperForceCloseHomeKit}},
         // 2-attempt per-press hold; total = 2× this + 1500 ms gap.
-        {cfg_forceCloseHoldMs,        {false, false, 3500,   helperForceCloseHoldMs}},
+        {cfg_forceCloseHoldMs,        {false, false, (int)FORCE_CLOSE_HOLD_MS_DEFAULT, helperForceCloseHoldMs}},
         // HK-FC press mechanic: false=legacy 2-attempt, true=single hold.
         {cfg_forceCloseSingleHold,    {false, false, false,  helperForceCloseSingleHold}},
         // Single-hold total continuous hold duration. Different default
         // from 2-attempt because the mechanics need different timings.
-        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMs}},
+        {cfg_forceCloseHoldMsSingle,  {false, false, (int)FORCE_CLOSE_HOLD_MS_SINGLE_DEFAULT, helperForceCloseHoldMs}},
 #endif
     };
     IRAM_END(TAG);
-}
-
-void userSettings::toStdOut()
-{
-    for (const auto &it : settings)
-    {
-        if (std::holds_alternative<configStr>(it.second.value))
-        {
-            Serial.printf_P(PSTR("%s:\t%s\n"), it.first.c_str(), std::get<configStr>(it.second.value).str);
-        }
-        else if (std::holds_alternative<int>(it.second.value))
-        {
-            Serial.printf_P(PSTR("%s:\t%d\n"), it.first.c_str(), std::get<int>(it.second.value));
-        }
-        else
-        {
-            Serial.printf_P(PSTR("%s:\t%d\n"), it.first.c_str(), std::get<bool>(it.second.value));
-        }
-    }
 }
 
 void userSettings::toFile(Print &file)

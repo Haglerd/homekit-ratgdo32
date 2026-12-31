@@ -352,6 +352,10 @@ static volatile uint32_t lockCmdPending = 0;
 // door_command() runs on three tasks (HomeSpan, loopTask, esp_timer), so this
 // word is only ever touched through __atomic_* (CAS to claim on ESP32).
 static constexpr uint32_t DOOR_CMD_DEBOUNCE_MS = 3000;
+// How long after a press the door has to report Opening/Closing.
+// 3000 (was 2000, from upstream e92b8a5): the Sec+1.0 home unit measures
+// 1.65-1.93 s from press to the first report, within 70 ms of the old limit.
+static constexpr uint32_t DOOR_MOVING_WATCHDOG_MS = 3000;
 static volatile uint32_t doorCmdPendingAtMs = 0;
 
 static inline uint32_t now_ms_nz()
@@ -2928,7 +2932,7 @@ static volatile bool fcRetryPending = false;
 static volatile bool fcRetryInternal = false; // the retry itself is calling door_command_force_close()
 static volatile uint32_t fcSeqStartedAtMs = 0; // 0 = no recent sequence start
 static volatile uint32_t fcRetryArmedAtMs = 0;
-static volatile uint32_t fcRetryHoldMs = 3500;
+static volatile uint32_t fcRetryHoldMs = FORCE_CLOSE_HOLD_MS_DEFAULT;
 // The sequence in flight is a single press meant to stop an opening door.
 // Written at sequence start (owner of the in-progress flag), read by the
 // release callback on the esp_timer task.
@@ -3292,7 +3296,7 @@ bool door_command(DoorAction action)
 // which the motor will refuse if the photo eye is tripped — same as
 // any non-held wall-button tap.
 static volatile int forceCloseAttempt = 0;
-static volatile uint32_t forceCloseHoldMsCached = 3500;
+static volatile uint32_t forceCloseHoldMsCached = FORCE_CLOSE_HOLD_MS_DEFAULT;
 // HK-FC press-mechanic cache. false = legacy 2-attempt sequence
 // (press → release → 1.5s gap → press → release). true = single
 // continuous hold for forceCloseHoldMsCached ms (mimics a human
@@ -3581,7 +3585,7 @@ void comms_refresh_force_close_hold_ms()
     const bool single = userConfig->getForceCloseSingleHold();
     uint32_t hold = single ? userConfig->getForceCloseHoldMsSingle()
                            : userConfig->getForceCloseHoldMs();
-    const uint32_t fallback = single ? 7000u : 3500u;
+    const uint32_t fallback = single ? FORCE_CLOSE_HOLD_MS_SINGLE_DEFAULT : FORCE_CLOSE_HOLD_MS_DEFAULT;
     if (hold < FORCE_CLOSE_HOLD_MS_MIN)  hold = fallback;
     if (hold > FORCE_CLOSE_HOLD_MS_SINGLE_MAX) hold = FORCE_CLOSE_HOLD_MS_SINGLE_MAX;
     __atomic_store_n(&forceCloseHoldMsCached, hold, __ATOMIC_RELAXED);
@@ -3775,7 +3779,7 @@ void door_command_force_close(uint32_t hold_ms)
     // total continuous hold. The caller has already picked the
     // correct field (forceCloseHoldMs vs forceCloseHoldMsSingle) based
     // on the active mechanic; this just enforces the union upper bound.
-    if (hold_ms < FORCE_CLOSE_HOLD_MS_MIN)  hold_ms = 3500;
+    if (hold_ms < FORCE_CLOSE_HOLD_MS_MIN)  hold_ms = FORCE_CLOSE_HOLD_MS_DEFAULT;
     if (hold_ms > FORCE_CLOSE_HOLD_MS_SINGLE_MAX) hold_ms = FORCE_CLOSE_HOLD_MS_SINGLE_MAX;
     forceCloseHoldMsCached = hold_ms;
     forceCloseAttempt = 0;
@@ -3888,10 +3892,7 @@ static bool door_command_close_impl()
     // detach checkDoorMoving: defensive kill before re-arming the close-moving
     // watchdog. Distinct from TTCtimer.
     checkDoorMoving.detach(); // just in case!
-    // 3000 (was 2000, from upstream e92b8a5): the Sec+1.0 home unit measures
-    // 1.65-1.93 s from press to the first Opening/Closing report, within 70 ms
-    // of the old limit. Only the constant changes; same esp_timer callback.
-    checkDoorMoving.once_ms(3000, []()
+    checkDoorMoving.once_ms(DOOR_MOVING_WATCHDOG_MS, []()
                             {
                                 // If this timer fires (was not cancelled when we get notification that door is closing) then
                                 // it is likely that there is an error and door did not move from its open state.
@@ -3943,10 +3944,7 @@ static bool door_command_open_impl()
     // detach checkDoorMoving: defensive kill before re-arming the open-moving
     // watchdog. Distinct from TTCtimer.
     checkDoorMoving.detach(); // just in case!
-    // 3000 (was 2000, from upstream e92b8a5): the Sec+1.0 home unit measures
-    // 1.65-1.93 s from press to the first Opening/Closing report, within 70 ms
-    // of the old limit. Only the constant changes; same esp_timer callback.
-    checkDoorMoving.once_ms(3000, []()
+    checkDoorMoving.once_ms(DOOR_MOVING_WATCHDOG_MS, []()
                             {
                                 // If this timer fires (was not cancelled when we get notification that door is opening) then
                                 // it is likely that there is an error and door did not move from its closed state.
@@ -3967,11 +3965,6 @@ static bool door_command_open_impl()
 #endif
     return true;
 }
-void door_command_open()
-{
-    (void)door_command_open_impl();
-}
-
 GarageDoorCurrentState open_door()
 {
     force_close_retry_cancel("open request");

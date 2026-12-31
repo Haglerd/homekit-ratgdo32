@@ -57,7 +57,6 @@
 // Logger tag (same as homekit.cpp, so log lines are unchanged)
 static const char *TAG = "ratgdo-homekit";
 
-#ifndef ESP8266
 // codebase-audit-20260517-002: homekitHealthTicker is re-armed from two
 // task contexts (loopTask + esp_timer task). The Arduino Ticker wrapper's
 // _timer pointer write/free is not atomic — spinlock the detach+attach
@@ -82,7 +81,7 @@ constexpr uint32_t HOMEKIT_HEALTH_INTERVAL_FAST_MS = 30000;
 // HOMEKIT_HEALTH_HEAP_WATERMARK declared in homekit.h (shared with the
 // 1Hz loopTask caller in ratgdo.cpp). (codebase-audit-20260517-003)
 constexpr uint32_t HOMEKIT_HEALTH_FAST_DURATION_MS = 300000;
-// NOT static — web.cpp's /heap handler externs this for the
+// NOT static — web.cpp's /heap handler reads this (homekit.h) for the
 // sampler_interval_ms field. Volatile + atomic ops because writes
 // happen from esp_timer task (homekit_health_log Ticker callback)
 // and reads happen from loopTask (HTTP handler dispatch).
@@ -121,7 +120,8 @@ volatile bool homekitHealthTicker_armFailed = false;
 // allocator-overhead + fragmentation headroom). Hitting this skips the
 // cadence change; the existing ticker keeps firing at its prior interval.
 constexpr uint32_t HOMEKIT_HEALTH_TICKER_REARM_MIN_BLOCK = 256;
-#endif
+// At most one "retrying Ticker arm" warning per this long.
+constexpr uint32_t HOMEKIT_HEALTH_RETRY_LOG_MS = 60000;
 
 // Self-healing watchdog. Settings cached at boot + on settings-save
 // (via homekit_refresh_watchdog_config) — Ticker callback reads cached
@@ -715,7 +715,7 @@ void homekit_health_retry_arm_if_failed(uint32_t freeHeap, uint32_t maxBlock)
     // is wraparound-safe per the codebase's unsigned-time-math convention.
     static uint32_t lastRetryLoggedMs = 0;
     uint32_t nowMs = (uint32_t)_millis();
-    if (lastRetryLoggedMs == 0 || (nowMs - lastRetryLoggedMs) >= 60000U)
+    if (lastRetryLoggedMs == 0 || (nowMs - lastRetryLoggedMs) >= HOMEKIT_HEALTH_RETRY_LOG_MS)
     {
         ESP_LOGW(TAG, "HomeKit health: retrying Ticker arm (prior failure at %ums, free=%uB, largest_free=%uB, interval=%lums)",
                  (unsigned)homekitHealthTicker_lastArmFailedMs,
