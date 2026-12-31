@@ -44,7 +44,7 @@ static const char softAPempty[] PROGMEM = R"(HTTP/1.1 204 No Content\nContent-Le
 void handle_softAPweb();
 void handle_wifinets();
 
-#define MAX_ATTEMPTS_WIFI_CONNECTION 30
+static constexpr _millis_t WIFI_CONNECT_ATTEMPT_MS = 10000;
 #define TXT_BUFFER_SIZE 1024
 
 DNSServer dnsServer;
@@ -447,27 +447,37 @@ void handle_setssid()
         advanced = false;
     }
 
-    char *txtBuffer = static_cast<char *>(malloc(TXT_BUFFER_SIZE));
+    // On the stack so running out of heap cannot stop WiFi recovery. The text is
+    // about 200 bytes; an over-long posted SSID is truncated in this page only.
+    char txtBuffer[384];
     if (advanced)
     {
         ESP_LOGI(TAG, "Requested WiFi SSID: %s (%d) at AP: %02x:%02x:%02x:%02x:%02x:%02x",
                  ssid.c_str(), net, wifiNet.bssid[0], wifiNet.bssid[1], wifiNet.bssid[2], wifiNet.bssid[3], wifiNet.bssid[4], wifiNet.bssid[5]);
-        snprintf_P(txtBuffer, TXT_BUFFER_SIZE, PSTR("Setting SSID to: %s locked to Access Point: %02x:%02x:%02x:%02x:%02x:%02x\nRATGDO rebooting.\nPlease wait 30 seconds and connect to RATGDO on new network."),
+        snprintf_P(txtBuffer, sizeof(txtBuffer), PSTR("Setting SSID to: %s locked to Access Point: %02x:%02x:%02x:%02x:%02x:%02x\nRATGDO rebooting.\nPlease wait 30 seconds and connect to RATGDO on new network."),
                    ssid.c_str(), wifiNet.bssid[0], wifiNet.bssid[1], wifiNet.bssid[2], wifiNet.bssid[3], wifiNet.bssid[4], wifiNet.bssid[5]);
     }
     else
     {
         ESP_LOGI(TAG, "Requested WiFi SSID: %s (%d)", ssid.c_str(), net);
-        snprintf_P(txtBuffer, TXT_BUFFER_SIZE, PSTR("Setting SSID to: %s\nRATGDO rebooting.\nPlease wait 30 seconds and connect to RATGDO on new network."), ssid.c_str());
+        snprintf_P(txtBuffer, sizeof(txtBuffer), PSTR("Setting SSID to: %s\nRATGDO rebooting.\nPlease wait 30 seconds and connect to RATGDO on new network."), ssid.c_str());
     }
     server.client().setNoDelay(true);
     server.send_P(200, type_txt, txtBuffer);
     delay(500);
-    free(txtBuffer);
 
     set_new_ssid(ssid.c_str(), server.arg("pw").c_str(), (advanced) ? wifiNet.bssid : NULL);
     sync_and_restart();
     return;
+}
+
+// Back to defaults for settings that belong to the previous network.
+void reset_wifi_settings()
+{
+    userConfig->set(cfg_staticIP, false);
+    userConfig->set(cfg_wifiPower, WIFI_POWER_MAX);
+    userConfig->set(cfg_wifiPhyMode, 0);
+    userConfig->set(cfg_timeZone, "");
 }
 
 bool set_new_ssid(const char *ssid, const char *password, const uint8_t *bssid)
@@ -500,10 +510,7 @@ bool set_new_ssid(const char *ssid, const char *password, const uint8_t *bssid)
         // upstream 8a387f7: compare SSID to SSID (was BSSID vs SSID, always true)
         if (!connected || previousSSID != ssid)
         {
-            userConfig->set(cfg_staticIP, false);
-            userConfig->set(cfg_wifiPower, WIFI_POWER_MAX);
-            userConfig->set(cfg_wifiPhyMode, 0);
-            userConfig->set(cfg_timeZone, "");
+            reset_wifi_settings();
         }
         return true;
     }
@@ -519,10 +526,7 @@ bool set_new_ssid(const char *ssid, const char *password, const uint8_t *bssid)
         {
             // We were not connected, and we failed to connext to new SSID,
             // so best to reset any wifi settings.
-            userConfig->set(cfg_staticIP, false);
-            userConfig->set(cfg_wifiPower, WIFI_POWER_MAX);
-            userConfig->set(cfg_wifiPhyMode, 0);
-            userConfig->set(cfg_timeZone, "");
+            reset_wifi_settings();
         }
         return false;
     }
@@ -530,7 +534,6 @@ bool set_new_ssid(const char *ssid, const char *password, const uint8_t *bssid)
 
 bool connect_wifi(const char *ssid, const char *password, const uint8_t *bssid)
 {
-    uint8_t count = 0;
     _millis_t start_time = _millis();
 
     WiFi.begin(ssid, password, 0, bssid);
@@ -540,18 +543,11 @@ bool connect_wifi(const char *ssid, const char *password, const uint8_t *bssid)
         delay(100); // Reduced delay for better responsiveness
         YIELD();
 
-        // Check both attempt count and total time to prevent watchdog timeout
-        if (count > MAX_ATTEMPTS_WIFI_CONNECTION || (_millis() - start_time) > 10000) // 10 second timeout
+        if ((_millis() - start_time) > WIFI_CONNECT_ATTEMPT_MS)
         {
-            ESP_LOGI(TAG, "WiFi connection timeout after %lu ms, %d attempts", (uint32_t)(_millis() - start_time), count);
+            ESP_LOGI(TAG, "WiFi connection timeout after %lu ms", (uint32_t)(_millis() - start_time));
             WiFi.disconnect();
             return false;
-        }
-
-        // Only increment count every 500ms to maintain same retry logic
-        if (count * 100 % 500 == 0)
-        {
-            count++;
         }
     }
     return true;

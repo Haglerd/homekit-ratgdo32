@@ -1666,7 +1666,7 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
     // door button press
     case secplus1Codes::DoorButtonPress:
     {
-        ESP_LOGD(TAG, "SEC1 RX 0x30 (door press)");
+        ESP_LOGI(TAG, "SEC1 RX 0x30 (door press)"); // INFO: #260 needs to know which byte came in
         manual_recovery();
 
         if (motionTriggers.bit.doorKey)
@@ -1693,7 +1693,7 @@ void sec1_process_message(uint8_t key, uint8_t value = 0xFF)
     // light button press
     case secplus1Codes::LightButtonPress:
     {
-        ESP_LOGD(TAG, "SEC1 RX 0x32 (light press)");
+        ESP_LOGI(TAG, "SEC1 RX 0x32 (light press)"); // INFO: #260
         manual_recovery();
         break;
     }
@@ -4741,6 +4741,7 @@ void toggle_light()
 }
 #endif // USE_GDOLIB
 
+static constexpr _millis_t PUSH_WINDOW_MS = 3000;
 void manual_recovery()
 {
     if (!force_recover.enable)
@@ -4755,9 +4756,9 @@ void manual_recovery()
     if (force_recover.push_count++ == 0)
     {
         ESP_LOGI(TAG, "Push count start");
-        force_recover.timeout = _millis() + 3000;
+        force_recover.window_start = _millis();
     }
-    else if ((int32_t)(_millis() - force_recover.timeout) > 0)
+    else if ((_millis() - force_recover.window_start) > PUSH_WINDOW_MS)
     {
         ESP_LOGI(TAG, "Push count reset");
         force_recover.push_count = 0;

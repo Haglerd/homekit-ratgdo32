@@ -398,8 +398,7 @@ uint32_t scanWifi(bool uniqueSSID)
 {
     String currentSSID = "";
     int32_t count = 0;
-    bool saved = suppressSerialLog;
-    suppressSerialLog = true;
+    SuppressSerialLogGuard guard; // restores on every return, including no networks
     Serial.printf_P(PSTR("Scanning WiFi Networks...\n"));
     wifi_scan();
     if (wifiNets.size() == 0)
@@ -429,6 +428,5 @@ uint32_t scanWifi(bool uniqueSSID)
         }
         Serial.println();
     }
-    suppressSerialLog = saved;
     return count;
 }

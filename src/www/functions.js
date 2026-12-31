@@ -53,22 +53,18 @@ const timeZoneDefaults = '"Etc/UTC","UTC0"\n' +
     '"America/Anchorage","AKST9AKDT,M3.2.0,M11.1.0"\n' +
     '"Pacific/Honolulu","HST10"';
 var timeZones = new Array();
-var timeZonesLoaded = false;
+var timeZonesPromise = undefined; // see loadTimeZones()
 var tzOptions = { timeZone: "Etc/UTC", timeZoneName: "short" };
 var tzFormat = undefined; // Use default format in the browser locale
 
-// very simple, work for above
-function tzToArray(str) {
-    let ar = str.split('\n');
-    ar.forEach((element, index) => {
-        // strip the double quotes and replace comma separator with a semicolon.
-        ar[index] = element.slice(1, -1).replace('","', ';');
-    });
-    return ar;
+// Fetch the time zone list once; every caller awaits the same load. Never
+// rejects: fetchTimeZones() falls back to the built-in list.
+function loadTimeZones() {
+    if (!timeZonesPromise) timeZonesPromise = fetchTimeZones();
+    return timeZonesPromise;
 }
 
-async function loadTimeZones() {
-    timeZonesLoaded = false;
+async function fetchTimeZones() {
     var tzCSV = "";
     var maxLength = 0;
     try {
@@ -101,21 +97,12 @@ async function loadTimeZones() {
         if (timeZones[index].length > maxLength)
             maxLength = timeZones[index].length;
     });
-    timeZonesLoaded = true;
     console.log(`Loaded ${timeZones.length} timezones, maximum length of strings: ${maxLength}`);
-}
-
-function waitTimeZoneLoad() {
-    return new Promise((resolve) => {
-        const loop = () => timeZonesLoaded === true ? resolve(timeZonesLoaded) : setTimeout(loop);
-        loop();
-    });
 }
 
 async function setServerTimeZone(location) {
     console.log(`Set server time zone for: ${location}`);
-    if (!timeZonesLoaded)
-        await waitTimeZoneLoad();
+    await loadTimeZones();
     const index = timeZones.findIndex(tz => tz.includes(location));
     if (index >= 0) {
         console.log(`Found at ${index}: ${timeZones[index]}`);
@@ -228,10 +215,9 @@ function toggleTimeZone() {
 }
 
 async function loadTZinfo(list) {
+    await loadTimeZones();
     if (list.length <= 1) {
         // not populated yet
-        if (!timeZonesLoaded)
-            await waitTimeZoneLoad();
         timeZones.forEach((element) => {
             let option = document.createElement("option");
             let info = element.split(';');
@@ -457,15 +443,11 @@ function setElementsFromStatus(status) {
                 // set -D GITUSER=<name> at build time silently fell through
                 // to upstream's release feed.
                 gitUser = value;
-                if (gitRepo) {
-                    document.getElementById("docsLink").href = "https://github.com/" + gitUser + "/" + gitRepo;
-                    document.getElementById("contribLink").href = "https://github.com/" + gitUser + "/" + gitRepo + "/graphs/contributors";
-                }
+                if (gitRepo) setRepoLinks(gitUser, gitRepo);
                 break;
             case "gitRepo":
                 gitRepo = value;
-                document.getElementById("docsLink").href = "https://github.com/" + gitUser + "/" + gitRepo;
-                document.getElementById("contribLink").href = "https://github.com/" + gitUser + "/" + gitRepo + "/graphs/contributors";
+                setRepoLinks(gitUser, gitRepo);
                 break;
             case "paired":
                 if (value) {

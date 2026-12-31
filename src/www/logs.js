@@ -178,6 +178,7 @@ async function loadLogPages() {
             msgJson = JSON.parse(text);
             document.getElementById("deviceName").textContent = msgJson.deviceName;
             document.title = msgJson.deviceName;
+            setRepoLinks(msgJson.gitUser, msgJson.gitRepo);
             document.getElementById("statusjson").innerText = text;
         } catch (error) {
             console.warn(error);

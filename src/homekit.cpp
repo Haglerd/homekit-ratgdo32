@@ -354,7 +354,7 @@ static DEV_Light *assistLaser;
 static DEV_Occupancy *roomOccupancy;
 
 // Buffer to hold all IPv6 addresses as a single string
-char ipv6_addresses[LWIP_IPV6_NUM_ADDRESSES * IP6ADDR_STRLEN_MAX] = {0};
+char ipv6_addresses[IPV6_ADDRESSES_SIZE] = {0};
 
 /****************************************************************************
  * Callback functions, notify us of significant events
@@ -773,10 +773,11 @@ void WiFiGotIP(WiFiEvent_t event, WiFiEventInfo_t info)
         // Got IPv6 address
         ESP_LOGI(TAG, "Received IPv6 Address: %s", IPAddress(IPv6, reinterpret_cast<uint8_t *>(info.got_ip6.ip6_info.ip.addr), info.got_ip6.ip6_info.ip.zone).toString(true).c_str());
 
-        // Now build string of IPv6 addresses
-        ipv6_addresses[0] = '\0'; // Clear the buffer
+        // Build the list locally, then publish it in one step, so a status
+        // request on loopTask never sees it half built.
         if (userConfig->getEnableIPv6())
         {
+            char list[IPV6_ADDRESSES_SIZE] = "";
             esp_ip6_addr_t if_ip6[LWIP_IPV6_NUM_ADDRESSES];
             int nIPv6 = esp_netif_get_all_preferred_ip6(WiFi.STA.netif(), if_ip6);
             ESP_LOGI(TAG, "Total IPv6 addresses: %d", nIPv6);
@@ -788,11 +789,11 @@ void WiFiGotIP(WiFiEvent_t event, WiFiEventInfo_t info)
                 // Append to buffer, separated by comma if not first
                 if (i > 0)
                 {
-                    strlcat(ipv6_addresses, ",", sizeof(ipv6_addresses));
+                    strlcat(list, ",", sizeof(list));
                 }
-                strlcat(ipv6_addresses, addrStr.c_str(), sizeof(ipv6_addresses));
+                strlcat(list, addrStr.c_str(), sizeof(list));
             }
-            notify_new_ipv6_address();
+            publish_ipv6_addresses(list);
         }
     }
     else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)

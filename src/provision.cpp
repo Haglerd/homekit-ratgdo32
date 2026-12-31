@@ -27,6 +27,7 @@
 #include "provision.h"
 #include "softAP.h"
 #include "serialCLI.h"
+#include "led.h"
 #ifdef ESP8266
 #include "wifi_8266.h"
 #endif
@@ -35,8 +36,6 @@
 static const char *TAG = "ratgdo-improv";
 
 static bool improv_setup_done = false;
-
-#define MAX_ATTEMPTS_WIFI_CONNECTION 20
 
 void blink_led(int d, int times)
 {
@@ -174,7 +173,7 @@ void onErrorCallback(improv::Error err)
     // Save current logs in case needed for future analysis
     ratgdoLogger->saveMessageLog();
 #endif
-    blink_led(2000, 3);
+    led.flash(2000); // non-blocking: this runs on loopTask, which also drives the door
 }
 
 bool onCommandCallback(improv::ImprovCommand cmd)
@@ -231,10 +230,7 @@ bool onCommandCallback(improv::ImprovCommand cmd)
             WiFi.begin(cmd.ssid.c_str(), cmd.password.c_str(), 0, NULL, false);
             WiFi.persistent(false); // clear the persist flag so other settings do not get written to flash
 #endif
-            userConfig->set(cfg_staticIP, false);
-            userConfig->set(cfg_wifiPower, WIFI_POWER_MAX);
-            userConfig->set(cfg_wifiPhyMode, 0);
-            userConfig->set(cfg_timeZone, "");
+            reset_wifi_settings();
 
             set_state(improv::STATE_PROVISIONED);
             std::vector<uint8_t> data = improv::build_rpc_response(improv::WIFI_SETTINGS, getLocalUrl(), false);

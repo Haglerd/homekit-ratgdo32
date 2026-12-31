@@ -206,7 +206,7 @@ volatile uint32_t logMtxMaxWaitMs = 0;
 // logger task indefinitely if a wedged WiFi/UDP send (DNS SERVFAIL on
 // stale syslog hostname, switch port flap) blocked the mutex holder.
 // Now it bounded to 50ms; on timeout we increment this counter and
-// drop the line. Diagnostic exposure follows the logMtxMaxWaitMs pattern.
+// drop the line. Failed sends count too. Reported in the diag-sse line.
 volatile uint32_t syslogDrops = 0;
 
 // v37: post-panic snapshot guard. The Arduino panic handler is invoked
@@ -884,7 +884,13 @@ void LOG::printSavedLog(Print &outputDev)
             outputDev.printf("Server boot time: %llu (%s)\n", rebootTime - (rebootUpTime / 1000), timeString(rebootTime - (rebootUpTime / 1000)));
             outputDev.printf("Server log time: %llu (%s)\n", rebootTime, timeString(rebootTime));
         }
-        outputDev.printf("Server uptime: %llu ms (%s)\n", rebootUpTime, toHHMMSSmmm((_millis_t)rebootUpTime));
+        // toHHMMSSmmm() returns a static buffer that logToBuffer() also writes
+        // (under logMutex), so format it while we hold the lock.
+        char upTimeStr[16];
+        TAKE_MUTEX();
+        strlcpy(upTimeStr, toHHMMSSmmm((_millis_t)rebootUpTime), sizeof(upTimeStr));
+        GIVE_MUTEX();
+        outputDev.printf("Server uptime: %llu ms (%s)\n", rebootUpTime, upTimeStr);
         outputDev.println("Firmware version: " AUTO_VERSION);
         outputDev.flush();
         outputDev.print(rtcRebootLog.buffer);
@@ -1136,7 +1142,10 @@ void logToSyslog(char *message)
                      " "); // No BOM
 #endif
         syslog->print(message); // message
-        syslog->endPacket();
+        // 0 = not sent (seen as ENOMEM, #264). Counted, not retried, and not
+        // logged here: that would recurse into this function.
+        if (!syslog->endPacket())
+            __atomic_fetch_add(&syslogDrops, 1, __ATOMIC_RELAXED);
     }
 
 cleanup:

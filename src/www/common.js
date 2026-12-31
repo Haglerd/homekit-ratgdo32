@@ -3,7 +3,7 @@
  * (functions.js) and logs.html (logs.js). Both pages load this first.
  *
  */
-/* exported initClientUUID */
+/* exported initClientUUID, setRepoLinks */
 
 // Generate a UUID.  Cannot use crypto.randomUUID() because that will only run
 // in a secure environment, which is not possible with ratgdo.
@@ -46,4 +46,19 @@ function initClientUUID(key) {
         }
     });
     return id;
+}
+
+// Point the page's GitHub links at the repository this firmware was built from.
+function setRepoLinks(user, repo) {
+    const base = "https://github.com/" + user + "/" + repo;
+    const links = {
+        docsLink: base,
+        contribLink: base + "/graphs/contributors",
+        builtInWarning: base + "/blob/main/README.md#automatic-close",
+        autoCloseWarningLink: base + "/blob/main/README.md#automatic-close",
+    };
+    for (const [id, href] of Object.entries(links)) {
+        const elem = document.getElementById(id);
+        if (elem) elem.href = href; // not every page has every link
+    }
 }

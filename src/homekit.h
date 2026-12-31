@@ -134,7 +134,10 @@ extern volatile bool homekitHealthTicker_armFailed;
 // Active health-sampler cadence (homekit_health.cpp), reported by /heap.
 extern volatile uint32_t currentHealthIntervalMs;
 
-extern char ipv6_addresses[];
+// Comma-separated IPv6 list for /status.json. Guarded by web.cpp's jsonMutex:
+// write it only through publish_ipv6_addresses() (web.h).
+constexpr size_t IPV6_ADDRESSES_SIZE = LWIP_IPV6_NUM_ADDRESSES * IP6ADDR_STRLEN_MAX;
+extern char ipv6_addresses[IPV6_ADDRESSES_SIZE];
 
 struct GDOEvent
 {

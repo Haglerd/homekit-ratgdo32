@@ -127,13 +127,13 @@ constexpr uint32_t HOMEKIT_HEALTH_RETRY_LOG_MS = 60000;
 // (via homekit_refresh_watchdog_config) — Ticker callback reads cached
 // values, no userConfig mutex inside the callback. Recovery escalation
 // when enabled: mDNS refresh first, then WiFi reconnect (~3-5s outage).
-// After HK_AUTO_RECOVER_MAX attempts we stop and wait for a HAP read
+// After both attempts we stop and wait for a HAP read
 // — no auto-reboot, that's too disruptive for a daemon to do on its own.
-constexpr uint8_t  HK_AUTO_RECOVER_MAX   = 2;
-// The three counters below are written on loopTask (reset in
+// The counters and flag below are written on loopTask (reset in
 // homekit_refresh_watchdog_config) and read/written on the esp_timer task
 // (homekit_health_log): volatile like the hkCfg* cache below.
 static volatile uint8_t  hkRecoverAttempts   = 0;
+static volatile bool     hkGaveUpLogged      = false; // "giving up" already logged this episode
 static volatile uint8_t  hkLastHintLevel     = 0; // 0=none, 1=QUIET, 2=STALE, 3=LIKELY_NR
 // Require N consecutive healthy ticks (last_hap_read_ago < quietSecs)
 // before clearing hkRecoverAttempts. At the 180s tick cadence, N=3 is
@@ -191,6 +191,7 @@ void homekit_refresh_watchdog_config()
     // it also observes the freshly-cleared counters.
     hkLastHintLevel             = 0;
     hkRecoverAttempts           = 0;
+    hkGaveUpLogged              = false;
     hkConsecutiveHealthyTicks   = 0;
     __atomic_store_n(&hkCfgEnabled,      userConfig->getHKAutoRecover(),      __ATOMIC_RELEASE);
     HK_DIAG_LOG("HomeKit watchdog config refreshed: enabled=%d trigger=%us hints=%u/%u/%u",
@@ -337,7 +338,7 @@ __attribute__((always_inline)) static inline void homekit_watchdog_tick(int32_t 
     //   * we haven't already exhausted recovery attempts this episode
     // Recovery escalation: mDNS refresh first (cheapest, ~1s, no
     // outage), then WiFi reconnect (heavier, ~3-5s outage). After
-    // HK_AUTO_RECOVER_MAX attempts we stop and wait for a HAP read
+    // both attempts we stop and wait for a HAP read
     // (which resets the counter) — no auto-reboot, that's too
     // disruptive for a daemon to do on its own.
     // v22: read cached values (refreshed at boot + on settings-save)
@@ -432,8 +433,9 @@ __attribute__((always_inline)) static inline void homekit_watchdog_tick(int32_t 
             homekit_request_reconnect(DEFERRED_REASON_WATCHDOG);
             hkRecoverAttempts = 2;
         }
-        else
+        else if (!hkGaveUpLogged)
         {
+            hkGaveUpLogged = true;
             ESP_LOGW(TAG, "HomeKit auto-recover: still no HAP read after %d attempts; giving up (user reboot may be required)", hkRecoverAttempts);
         }
     }
@@ -449,6 +451,7 @@ __attribute__((always_inline)) static inline void homekit_watchdog_tick(int32_t 
         ESP_LOGI(TAG, "HomeKit auto-recover: %u consecutive healthy ticks (last_hap_read_ago=%ds), clearing recovery counter",
                  (unsigned)hkConsecutiveHealthyTicks, lastReadAgo);
         hkRecoverAttempts = 0;
+        hkGaveUpLogged = false;
     }
 }
 
@@ -565,13 +568,14 @@ void homekit_health_log()
     // Split into two diag lines (combined > LINE_BUFFER_SIZE=256).
     // diag-sse: SSE pipeline + log-mutex pressure indicators.
     // diag-hk:  watchdog state + stack HWMs + tick cadence drift.
-    HK_DIAG_LOG("HomeKit diag-sse: logMtxMaxWait=%ums sseSlowWrites=%u sseBufferFullSkips=%u sseSlotsAlloc=%u sseOrphansReaped=%u jsonPeak=%uB",
+    HK_DIAG_LOG("HomeKit diag-sse: logMtxMaxWait=%ums sseSlowWrites=%u sseBufferFullSkips=%u sseSlotsAlloc=%u sseOrphansReaped=%u jsonPeak=%uB syslogDrops=%u",
                 (unsigned)mtxWait,
                 (unsigned)sseSlowWrites,
                 (unsigned)sseBufferFullSkips,
                 (unsigned)sseAlloc,
                 (unsigned)sseReaped,
-                (unsigned)jsonPeak);
+                (unsigned)jsonPeak,
+                (unsigned)__atomic_load_n(&syslogDrops, __ATOMIC_RELAXED));
     // v.92 adds `minFreeEver` — `esp_get_minimum_free_heap_size()` is
     // the IDF intrinsic all-time lowest free-heap reading, updated by
     // the allocator on every alloc/free with no sampling resolution

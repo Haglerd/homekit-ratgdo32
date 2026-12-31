@@ -136,6 +136,7 @@ static _millis_t wifiConnectTimeout = 0;
 // loopTask, so always accessed through __atomic_* with acquire/release.
 static bool ping_failure = false;
 static bool ping_timed_out = false;
+static bool ping_done = false; // session finished, loopTask has to delete it
 static esp_ping_handle_t ping;
 static void ping_start();
 static void ping_stop();
@@ -591,13 +592,14 @@ void service_timer_loop()
         userConfig->set(cfg_wifiChanged, false);
     }
 
-    if (__atomic_load_n(&ping_failure, __ATOMIC_ACQUIRE))
+    if (__atomic_load_n(&ping_done, __ATOMIC_ACQUIRE))
     {
-        __atomic_store_n(&ping_failure, false, __ATOMIC_RELEASE); // reset, so we only come in here once
-        if (userConfig->getStaticIP())
+        __atomic_store_n(&ping_done, false, __ATOMIC_RELEASE); // reset, so we only come in here once
+        // Success or failure, free the session's task and socket.
+        ping_stop();
+        if (__atomic_load_n(&ping_failure, __ATOMIC_ACQUIRE) && userConfig->getStaticIP())
         {
             // We timed out trying to ping gateway set by static IP, revert to DHCP
-            ping_stop();
             ESP_LOGI(TAG, "Unable to ping Gateway, reset to DHCP to acquire IP address and reconnect");
             userConfig->set(cfg_staticIP, false);
             IPAddress ip;
@@ -647,6 +649,7 @@ static void ping_end(esp_ping_handle_t hdl, void *args)
 {
     __atomic_store_n(&ping_failure, __atomic_load_n(&ping_timed_out, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     ESP_LOGI(TAG, "Ping end: %s", __atomic_load_n(&ping_failure, __ATOMIC_ACQUIRE) ? "failed" : "success");
+    __atomic_store_n(&ping_done, true, __ATOMIC_RELEASE); // last: loopTask deletes the session on this
 }
 
 static void ping_start()
@@ -663,8 +666,14 @@ static void ping_start()
     cbs.on_ping_timeout = ping_timeout;
     cbs.on_ping_end = ping_end;
     cbs.cb_args = NULL;
-    esp_ping_new_session(&ping_config, &cbs, &ping);
+    esp_err_t err = esp_ping_new_session(&ping_config, &cbs, &ping);
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Gateway ping not started: %s", esp_err_to_name(err));
+        return;
+    }
 
+    __atomic_store_n(&ping_done, false, __ATOMIC_RELEASE);
     __atomic_store_n(&ping_failure, false, __ATOMIC_RELEASE);
     __atomic_store_n(&ping_timed_out, false, __ATOMIC_RELEASE);
     esp_ping_start(ping);

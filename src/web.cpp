@@ -182,7 +182,6 @@ size_t firmwareSize = 0;
 constexpr char response400missing[] = "400: Bad Request, missing argument\n";
 constexpr char response400invalid[] = "400: Bad Request, invalid argument\n";
 constexpr char response404[] = "404: Not Found\n";
-constexpr char response503[] = "503: Service Unavailable.\n";
 constexpr char response200[] = "HTTP/1.1 200 OK\nContent-Type: text/plain\nConnection: close\n\n";
 
 const char *http_methods[] = {"HTTP_ANY", "HTTP_GET", "HTTP_HEAD", "HTTP_POST", "HTTP_PUT", "HTTP_PATCH", "HTTP_DELETE", "HTTP_OPTIONS"};
@@ -484,18 +483,6 @@ static constexpr uint32_t RATGDO_MDNS_HEAP_FLOOR_BYTES = 50 * 1024;
 static constexpr uint32_t RATGDO_MDNS_MAX_DEFER_MS = 30 * 1000;
 #endif
 
-// Connection throttling
-#define MAX_CONCURRENT_REQUESTS 8
-#define REQUEST_TIMEOUT_MS 2000
-struct ActiveRequest
-{
-    IPAddress clientIP;
-    _millis_t startTime;
-    bool inUse;
-};
-ActiveRequest activeRequests[MAX_CONCURRENT_REQUESTS];
-int activeRequestCount = 0;
-
 // At most one "clientWrite skipped" line per this long, per skip path.
 static constexpr uint32_t SSE_SKIP_LOG_MS = 60000;
 #define CLIENT_WRITE_TIMEOUT 500
@@ -783,62 +770,6 @@ static void sseSendToChannel(uint32_t i, const char *fmtP, char *wb, size_t wbSi
     }
 }
 
-// Helper functions for connection throttling
-bool registerRequest()
-{
-    IPAddress clientIP = server.client().remoteIP();
-    _millis_t now = _millis();
-
-    // Clean up timed-out requests
-    for (int i = 0; i < MAX_CONCURRENT_REQUESTS; i++)
-    {
-        if (activeRequests[i].inUse && (now - activeRequests[i].startTime > REQUEST_TIMEOUT_MS))
-        {
-            ESP_LOGD(TAG, "Request timeout for client %s", activeRequests[i].clientIP.toString().c_str());
-            activeRequests[i].inUse = false;
-            activeRequestCount--;
-        }
-    }
-
-    // Check if we're at capacity
-    if (activeRequestCount >= MAX_CONCURRENT_REQUESTS)
-    {
-        ESP_LOGE(TAG, "Max concurrent requests reached, rejecting %s", clientIP.toString().c_str());
-        return false;
-    }
-
-    // Find a free slot
-    for (int i = 0; i < MAX_CONCURRENT_REQUESTS; i++)
-    {
-        if (!activeRequests[i].inUse)
-        {
-            activeRequests[i].clientIP = clientIP;
-            activeRequests[i].startTime = now;
-            activeRequests[i].inUse = true;
-            activeRequestCount++;
-            return true;
-        }
-    }
-
-    return false;
-}
-
-void unregisterRequest()
-{
-    IPAddress clientIP = server.client().remoteIP();
-
-    for (int i = 0; i < MAX_CONCURRENT_REQUESTS; i++)
-    {
-        if (activeRequests[i].inUse && activeRequests[i].clientIP == clientIP)
-        {
-            activeRequests[i].inUse = false;
-            if (activeRequestCount > 0)
-                activeRequestCount--; // Prevent negative count
-            break;
-        }
-    }
-}
-
 void notify_new_ipv4_address()
 {
     TAKE_MUTEX();
@@ -847,9 +778,10 @@ void notify_new_ipv4_address()
 };
 
 #ifndef ESP8266
-void notify_new_ipv6_address()
+void publish_ipv6_addresses(const char *list)
 {
     TAKE_MUTEX();
+    strlcpy(ipv6_addresses, list, sizeof(ipv6_addresses));
     new_ipv6_address = true;
     GIVE_MUTEX();
 };
@@ -914,6 +846,11 @@ void web_loop()
     // by design (consumers expect every field every time). Do NOT
     // copy `_C` calls from this SSE path into `build_status_json` or
     // vice versa; they have different consumer contracts.
+    // Door times to save to NVS once the mutex is released (flash writes are
+    // slow, and the network event task waits on this mutex). 0 = nothing to save.
+    int saveUpdateAt = 0;
+    int saveOpenAt = 0;
+    int saveCloseAt = 0;
     TAKE_MUTEX();
     JSON_START(json);
     if (garage_door.active && garage_door.current_state != lastDoorState)
@@ -934,18 +871,17 @@ void web_loop()
             {
                 // first state change after a reboot, so really is a state change.
                 lastDoorUpdateAt = upTime;
-                userConfig->set(cfg_doorUpdateAt, (int)timeNow);
+                saveUpdateAt = (int)timeNow;
                 if (garage_door.current_state == GarageDoorCurrentState::CURR_OPEN)
                 {
                     lastDoorOpenAt = upTime;
-                    userConfig->set(cfg_doorOpenAt, (int)timeNow);
+                    saveOpenAt = (int)timeNow;
                 }
                 if (garage_door.current_state == GarageDoorCurrentState::CURR_CLOSED)
                 {
                     lastDoorCloseAt = upTime;
-                    userConfig->set(cfg_doorCloseAt, (int)timeNow);
+                    saveCloseAt = (int)timeNow;
                 }
-                ESP8266_SAVE_CONFIG();
             }
         }
         else
@@ -1056,6 +992,15 @@ void web_loop()
     else
     {
         GIVE_MUTEX();
+    }
+    if (saveUpdateAt != 0)
+    {
+        userConfig->set(cfg_doorUpdateAt, saveUpdateAt);
+        if (saveOpenAt != 0)
+            userConfig->set(cfg_doorOpenAt, saveOpenAt);
+        if (saveCloseAt != 0)
+            userConfig->set(cfg_doorCloseAt, saveCloseAt);
+        ESP8266_SAVE_CONFIG();
     }
     // v43 (audit W34): renamed from `static time_t mdnsDoorUpdateAt` to
     // a bool one-shot flag. The variable was never read as a time; only
@@ -1177,13 +1122,6 @@ void setup_web()
     }
     // Now safe to start accepting HTTP connections.
     server.begin();
-
-    // Initialize connection tracking
-    for (int i = 0; i < MAX_CONCURRENT_REQUESTS; i++)
-    {
-        activeRequests[i].inUse = false;
-    }
-    activeRequestCount = 0;
 
     IRAM_END(TAG);
 
@@ -1832,14 +1770,6 @@ void load_page(const char *page)
 
 void handle_everything()
 {
-    // Connection throttling
-    if (!registerRequest())
-    {
-        server.send(503, type_txt, response503);
-        ESP_LOGW(TAG, "Reject request, server too busy (handle_everything)");
-        return;
-    }
-
     HTTPMethod method = server.method();
     String page = server.uri();
     const char *uri = page.c_str();
@@ -1873,7 +1803,6 @@ void handle_everything()
         {
             handle_notfound();
         }
-        unregisterRequest();
         return;
     }
     else if ((method == HTTP_GET) && (!strncmp_P(uri, restEvents, strlen(restEvents))))
@@ -1889,7 +1818,6 @@ void handle_everything()
         {
             handle_notfound();
         }
-        unregisterRequest();
         return;
     }
     else if (method == HTTP_GET || method == HTTP_HEAD)
@@ -1903,12 +1831,10 @@ void handle_everything()
         {
             load_page(uri);
         }
-        unregisterRequest();
         return;
     }
     // it is a HTTP_POST for unknown URI
     handle_notfound();
-    unregisterRequest();
     return;
 }
 
@@ -3389,7 +3315,8 @@ void handle_subscribe()
 
     // 3a. an id is required. An empty one would match a free slot (empty
     //     UUID) in step 7 and bind a slot that SSEHandler then refuses.
-    if (id < 0 || server.arg(id).length() == 0)
+    const String subscriberUUID = (id >= 0) ? server.arg(id) : String();
+    if (subscriberUUID.length() == 0)
     {
         ESP_LOGE(TAG, "Sending %s, for: %s as id missing", response400missing, server.uri().c_str());
         server.send_P(400, type_txt, response400missing);
@@ -3474,10 +3401,6 @@ void handle_subscribe()
     // iOS Safari background-tab SSE that re-subscribes immediately after
     // every reap) get backed off; well-behaved clients with a single
     // transient wedge are unaffected.
-    //
-    // id == -1 means the request had no `id=` argument; skip the dampener
-    // entirely rather than matching against server.arg(-1) (undefined).
-    if (id != -1)
     {
         uint32_t nowSub = (uint32_t)_millis();
         for (auto &r : recentReaps)
@@ -3488,25 +3411,18 @@ void handle_subscribe()
                 r.reapedAt = 0;
             }
         }
-        // Bind the String temp to a local so .c_str() doesn't dangle across
-        // the strcmp loop (server.arg returns by value).
-        String incomingUUIDStr = server.arg(id);
-        const char *incomingUUID = incomingUUIDStr.c_str();
-        if (incomingUUID[0] != '\0')
+        for (auto &r : recentReaps)
         {
-            for (auto &r : recentReaps)
+            if (r.reapedAt != 0 &&
+                r.uuid[0] != '\0' &&
+                strcmp(r.uuid, subscriberUUID.c_str()) == 0 &&
+                (nowSub - r.reapedAt) < SSE_DAMPENER_WINDOW_MS)
             {
-                if (r.reapedAt != 0 &&
-                    r.uuid[0] != '\0' &&
-                    strcmp(r.uuid, incomingUUID) == 0 &&
-                    (nowSub - r.reapedAt) < SSE_DAMPENER_WINDOW_MS)
-                {
-                    uint32_t ageMs = nowSub - r.reapedAt;
-                    ESP_LOGW(TAG, "SSE 429 dampener uuid=%s ip=%s ageMs=%u — recently reaped (wedged on flow-control); backing off client",
-                             r.uuid, clientIP.toString().c_str(), (unsigned)ageMs);
-                    server.send(429, type_txt, "Recently reaped — try again in 60s\n");
-                    return;
-                }
+                uint32_t ageMs = nowSub - r.reapedAt;
+                ESP_LOGW(TAG, "SSE 429 dampener uuid=%s ip=%s ageMs=%u — recently reaped (wedged on flow-control); backing off client",
+                         r.uuid, clientIP.toString().c_str(), (unsigned)ageMs);
+                server.send(429, type_txt, "Recently reaped — try again in 60s\n");
+                return;
             }
         }
     }
@@ -3517,19 +3433,19 @@ void handle_subscribe()
     bool foundExisting = false;
     for (channel = 0; channel < SSE_MAX_CHANNELS; channel++)
     {
-        if (subscription[channel].clientUUID == server.arg(id))
+        if (subscription[channel].clientUUID == subscriberUUID)
         {
             if (subscription[channel].SSEconnected)
             {
                 // Already connected.  We need to close it down as client will be reconnecting
-                ESP_LOGD(TAG, "Client %s (%s) already connected on channel %d, remove SSE subscription", clientIP.toString().c_str(), server.arg(id).c_str(), channel);
+                ESP_LOGD(TAG, "Client %s (%s) already connected on channel %d, remove SSE subscription", clientIP.toString().c_str(), subscriberUUID.c_str(), channel);
                 removeSSEsubscription(&subscription[channel]);
                 break; // without setting foundExisting... so we create new instance.
             }
             else
             {
                 // Subscribed but not connected yet, so nothing to close down.
-                ESP_LOGD(TAG, "Client %s (%s) already subscribed for SSE but not connected on channel %d", clientIP.toString().c_str(), server.arg(id).c_str(), channel);
+                ESP_LOGD(TAG, "Client %s (%s) already subscribed for SSE but not connected on channel %d", clientIP.toString().c_str(), subscriberUUID.c_str(), channel);
             }
             foundExisting = true;
             break;
@@ -3540,7 +3456,7 @@ void handle_subscribe()
     if (!foundExisting)
     {
         // v28 BUG FIX: match the canonical "free" marker used by the orphan
-        // sweep at line 1642 — `clientIP == IPAddress(INADDR_NONE)`.
+        // sweep_sse_orphans() — `clientIP == IPAddress(INADDR_NONE)`.
         //
         // Pre-v28 this scan was `if (!subscription[channel].clientIP)`,
         // which calls IPAddress::operator bool(). That returns false ONLY
@@ -3581,7 +3497,7 @@ void handle_subscribe()
     subscription[channel].heartbeatTimer = Ticker();
     subscription[channel].SSEconnected = false;
     subscription[channel].SSEfailCount = 0;
-    subscription[channel].clientUUID = server.arg(id);
+    subscription[channel].clientUUID = subscriberUUID;
     subscription[channel].logViewer = logViewer;
     subscription[channel].heartbeatInterval = heartbeatInterval;
     subscription[channel].pendingRemove = false;
@@ -3598,7 +3514,7 @@ void handle_subscribe()
     }
 
     SSEurl += std::to_string(channel);
-    ESP_LOGD(TAG, "Client %s (%s) SSE subscription: %s, Total: %d, Heartbeat: %d, Log: %d", clientIP.toString().c_str(), server.arg(id).c_str(), SSEurl.c_str(), subscriptionCount, heartbeatInterval, (int)logViewer);
+    ESP_LOGD(TAG, "Client %s (%s) SSE subscription: %s, Total: %d, Heartbeat: %d, Log: %d", clientIP.toString().c_str(), subscriberUUID.c_str(), SSEurl.c_str(), subscriptionCount, heartbeatInterval, (int)logViewer);
     server.sendHeader(F("Cache-Control"), F("no-cache, no-store"));
     server.send_P(200, type_txt, SSEurl.c_str());
 }
@@ -4027,36 +3943,13 @@ void handle_firmware_upload()
                     JSON_END();
                     JSON_REMOVE_NL(json);
                     snprintf_P(loopTaskScratchBuf512, sizeof(loopTaskScratchBuf512), PSTR("event: uploadStatus\ndata: %s\n\n"), json);
-                    // v28: stamp lastActivity on success — matches the
-                    // SSEBroadcastState pattern. Prevents the orphan
-                    // sweep from reaping the slot mid-update if a slow
-                    // upload spans >300s (large firmware on slow link).
-                    // v29: tri-state — stamp on OK or BUFFER_FULL, only
-                    // skip on FAILED (real wedge).
-                    // v47: also reset/increment consecutiveBufferFull for sweep 5d.
-                    // (OTA slot is exempted from the sweep 5d reap, but the
-                    // counter is still tracked for visibility / consistency.)
+                    GIVE_MUTEX(); // the text is in our own buffer now; do not hold it across the send
+                    // accountSseWrite() stamps lastActivity, which keeps the
+                    // orphan sweep from reaping the slot during a slow upload.
                     sseLock();
                     SseWriteResult r = clientWriteEx(firmwareUpdateSub->client, loopTaskScratchBuf512);
                     sseUnlock();
-                    if (r == SseWriteResult::OK)
-                    {
-                        firmwareUpdateSub->lastActivity = (uint32_t)_millis();
-                        __atomic_store_n(&firmwareUpdateSub->consecutiveBufferFull, 0, __ATOMIC_RELAXED);  // v47: reset on real drain
-                        __atomic_store_n(&firmwareUpdateSub->firstBufferFullAt, 0, __ATOMIC_RELAXED);      // log-audit-003: clear streak start
-                    }
-                    else if (r == SseWriteResult::BUFFER_FULL)
-                    {
-                        firmwareUpdateSub->lastActivity = (uint32_t)_millis();  // unchanged: BUFFER_FULL still stamps activity (v29)
-                        // log-audit-003: stamp streak-start on 0->1 transition (see SSEheartbeat for rationale).
-                        uint32_t prev = __atomic_fetch_add(&firmwareUpdateSub->consecutiveBufferFull, 1, __ATOMIC_RELAXED);  // v47
-                        if (prev == 0)
-                        {
-                            __atomic_store_n(&firmwareUpdateSub->firstBufferFullAt, (uint32_t)_millis(), __ATOMIC_RELAXED);
-                        }
-                    }
-                    // FAILED: existing path unchanged (no stamp, no counter; slot is being reaped)
-                    GIVE_MUTEX();
+                    accountSseWrite(*firmwareUpdateSub, r);
                 }
             }
         }
