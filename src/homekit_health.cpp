@@ -749,4 +749,112 @@ void homekit_health_ticker_get_status(bool *outActive, uint32_t *outArmCount, ui
 }
 #endif
 
+/****************************************************************************
+ * HomeKit client connection log. Called from HomeSpan through
+ * hap_client_log.patch and hap_heap_gate.patch, so the signatures here must
+ * match the extern declarations in those patches.
+ *
+ * All calls come from the HomeSpan poll task, so the table needs no lock.
+ * Entries are keyed by the HAPClient address, not the socket number: a new
+ * connection can reuse the number before the old one is reported closed.
+ */
+struct HapClientStat
+{
+    const void *client; // NULL = free slot
+    const char *closeReason;
+    uint32_t openedMs;
+    uint32_t lastRequestMs;
+    uint32_t requests;
+    uint32_t refused; // polls that left a request unread because heap was low
+    int number;
+    char ip[40];
+};
+static HapClientStat hapClients[8];
+
+static HapClientStat *hap_client_find(const void *client)
+{
+    for (HapClientStat &c : hapClients)
+    {
+        if (c.client == client) return &c;
+    }
+    return NULL;
+}
+
+static unsigned hap_clients_open()
+{
+    unsigned n = 0;
+    for (const HapClientStat &c : hapClients)
+    {
+        if (c.client) n++;
+    }
+    return n;
+}
+
+void hap_client_opened(const void *client, int number, const char *ip)
+{
+    HapClientStat *c = hap_client_find(NULL);
+    if (c)
+    {
+        *c = {};
+        c->client = client;
+        c->openedMs = c->lastRequestMs = (uint32_t)_millis();
+        c->number = number;
+        strlcpy(c->ip, ip, sizeof(c->ip));
+    }
+    ESP_LOGI(TAG, "HAP connect: client=%d ip=%s open=%u", number, ip, hap_clients_open());
+}
+
+void hap_client_request(const void *client)
+{
+    HapClientStat *c = hap_client_find(client);
+    if (!c) return;
+    c->requests++;
+    c->lastRequestMs = (uint32_t)_millis();
+}
+
+// Counted, not logged: this runs with the heap nearly empty, on every poll.
+void hap_client_refused(const void *client)
+{
+    HapClientStat *c = hap_client_find(client);
+    if (c) c->refused++;
+}
+
+void hap_client_note_close(const void *client, const char *reason)
+{
+    HapClientStat *c = hap_client_find(client);
+    if (c) c->closeReason = reason;
+}
+
+void hap_client_closed(const void *client, bool closedByUs, int err, bool verified)
+{
+    HapClientStat *c = hap_client_find(client);
+    const char *by;
+    const char *why;
+    if (closedByUs)
+    {
+        by = "ratgdo";
+        why = (c && c->closeReason) ? c->closeReason : "send failed or timed out";
+    }
+    else if (err == 0)
+    {
+        by = "hub";
+        why = "closed normally";
+    }
+    else
+    {
+        by = "network";
+        why = (err == ECONNRESET) ? "reset by hub" : (err == ECONNABORTED) ? "aborted, no reply from hub" : "connection lost";
+    }
+
+    const uint32_t now = (uint32_t)_millis();
+    if (c) c->client = NULL;
+    ESP_LOGI(TAG, "HAP disconnect: client=%d ip=%s by=%s (%s, errno=%d) verified=%s age=%us idle=%us requests=%u refused=%u heap=%u open=%u",
+             c ? c->number : -1, c ? c->ip : "?", by, why, closedByUs ? 0 : err, verified ? "yes" : "no",
+             c ? (unsigned)((now - c->openedMs) / 1000) : 0,
+             c ? (unsigned)((now - c->lastRequestMs) / 1000) : 0,
+             c ? (unsigned)c->requests : 0,
+             c ? (unsigned)c->refused : 0,
+             (unsigned)esp_get_free_heap_size(), hap_clients_open());
+}
+
 #endif // not ESP8266
