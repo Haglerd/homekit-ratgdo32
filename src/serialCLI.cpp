@@ -280,8 +280,6 @@ void serialCLI(char cmd)
         uint32_t num = Serial.parseInt();
         while (Serial.available())
             Serial.read();
-        // bool saved = suppressSerialLog;
-        // suppressSerialLog = saved;
         if (num < 1 || num > count)
         {
             Serial.printf_P(PSTR("%d\nInvalid network selection\n"), num);
@@ -322,7 +320,6 @@ void serialCLI(char cmd)
                 Serial.printf_P(PSTR("\nNo password provided\n"));
                 break;
             }
-            // Serial.print(password);
         }
 
         Serial.printf_P(PSTR("\nConnect to WiFi network %s and restart? "), ssid.c_str());
@@ -401,8 +398,7 @@ uint32_t scanWifi(bool uniqueSSID)
 {
     String currentSSID = "";
     int32_t count = 0;
-    bool saved = suppressSerialLog;
-    suppressSerialLog = true;
+    SuppressSerialLogGuard guard; // restores on every return, including no networks
     Serial.printf_P(PSTR("Scanning WiFi Networks...\n"));
     wifi_scan();
     if (wifiNets.size() == 0)
@@ -412,7 +408,6 @@ uint32_t scanWifi(bool uniqueSSID)
     }
     else
     {
-        // Serial.printf_P(PSTR("Found %d networks...\n"), wifiNets.size());
         static const char d[] PROGMEM = "----------------------------------------";
         Serial.printf_P(PSTR("     %-32.32s  %17.17s  %4.4s  %4.4s  %12.12s\n"), "SSID", "BSSID", "RSSI", "CHAN", "ENCRYPTION");
         Serial.printf_P(PSTR("     %-32.32s  %17.17s  %4.4s  %4.4s  %12.12s\n"), d, d, d, d, d);
@@ -433,6 +428,5 @@ uint32_t scanWifi(bool uniqueSSID)
         }
         Serial.println();
     }
-    suppressSerialLog = saved;
     return count;
 }

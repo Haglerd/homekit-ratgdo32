@@ -101,7 +101,7 @@ extern bool comms_status_done;
 struct __attribute__((aligned(4))) ForceRecover
 {
     uint32_t push_count;
-    _millis_t timeout;
+    _millis_t window_start; // first push of the current window
     bool enable;
 };
 extern ForceRecover force_recover;

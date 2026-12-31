@@ -62,7 +62,7 @@ static volatile uint32_t cachedAutoCloseMinutes      = 0;
 // Hold time the auto-close force-close uses: the configured hold for the
 // active press mechanic. Cached because checkAutoClose runs on the esp_timer
 // task and must not read userConfig. Default matches the old fixed value.
-static volatile uint32_t cachedAutoCloseHoldMs       = 3500;
+static volatile uint32_t cachedAutoCloseHoldMs       = FORCE_CLOSE_HOLD_MS_DEFAULT;
 static volatile bool     cachedAutoCloseIgnoreWindow = false;
 // v43 (audit W27): defaults pulled from config.h so the four sites that
 // hard-code 1320/360 (config.cpp defaults table, this cache, and the

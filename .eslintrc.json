@@ -7,7 +7,8 @@
     "confirmPW": "readonly",
     "QRCode": "readonly",
     "marked": "readonly",
-    "initClientUUID": "readonly"
+    "initClientUUID": "readonly",
+    "setRepoLinks": "readonly"
   },
   "rules": {
     "no-duplicate-case": "error",

@@ -33,7 +33,6 @@ bool dryContactDoorClose = false;
 bool dryContactLightToggle = false;
 bool previousDryContactDoorOpen = false;
 bool previousDryContactDoorClose = false;
-bool previousDryContactLightToggle = false;
 
 /*************************** DRY CONTACT CONTROL OF DOOR ***************************/
 // OneButton press / long-press-stop callback body for every dry-contact input:

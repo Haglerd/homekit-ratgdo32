@@ -95,10 +95,31 @@ bool setDeviceName(const std::string &key, const char *name, configSetting *acti
     return true;
 }
 
+// Parse a posted integer setting. False (and out untouched) unless the whole
+// string is a base-10 number within [lo, hi]. /setgdo passes raw POST text to
+// the helpers below; stoi() here threw on empty or non-numeric input, which
+// nothing catches, so the firmware aborted.
+static bool parse_int_setting(const std::string &key, const char *value, int lo, int hi, int &out)
+{
+    char *end = nullptr;
+    errno = 0;
+    const long n = value ? strtol(value, &end, 10) : 0;
+    if (!value || end == value || *end != '\0' || errno == ERANGE || n < lo || n > hi)
+    {
+        ESP_LOGW(TAG, "Invalid value for %s, expected %d to %d", key.c_str(), lo, hi);
+        return false;
+    }
+    out = (int)n;
+    return true;
+}
+
 bool helperWiFiPower(const std::string &key, const char *value, configSetting *action)
 {
+    int power;
+    if (!parse_int_setting(key, value, 0, WIFI_POWER_MAX, power))
+        return false;
     // Only reboot if value has changed
-    if (std::get<int>(action->value) != std::stoi(value))
+    if (std::get<int>(action->value) != power)
     {
         ESP_LOGI(TAG, "Setting WiFi power to: %s", value);
         userConfig->set(key, value);
@@ -114,8 +135,11 @@ bool helperWiFiPower(const std::string &key, const char *value, configSetting *a
 
 bool helperWiFiPhyMode(const std::string &key, const char *value, configSetting *action)
 {
+    int mode; // 0 = auto, 1 = 802.11b, 2 = 802.11g, 3 = 802.11n
+    if (!parse_int_setting(key, value, 0, 3, mode))
+        return false;
     // Only reboot if value has changed
-    if (std::get<int>(action->value) != std::stoi(value))
+    if (std::get<int>(action->value) != mode)
     {
         ESP_LOGI(TAG, "Setting WiFi mode to: %s", value);
         userConfig->set(key, value);
@@ -152,9 +176,10 @@ bool helperLEDidle(const std::string &key, const char *value, configSetting *act
 
 bool helperMotionTriggers(const std::string &key, const char *value, configSetting *action)
 {
-    uint8_t triggers = (uint8_t)std::stoi(value);
-    // Only reboot if need for motion sensor accessory changes...
-    // action->reboot = (((triggers == 0) && (motionTriggers.asInt != 0)) || ((triggers != 0) && (motionTriggers.asInt == 0)));
+    int parsed;
+    if (!parse_int_setting(key, value, 0, UINT8_MAX, parsed)) // bitset, see motionTriggers
+        return false;
+    uint8_t triggers = (uint8_t)parsed;
     motionTriggers.asInt = triggers;
     userConfig->set(cfg_motionTriggers, motionTriggers.asInt);
     // enable HomeKit motion service (in case not already done);
@@ -192,9 +217,9 @@ bool helperNTPServer(const std::string &key, const char *value, configSetting *a
     // Validate that NTP server is not empty or whitespace only
     if (value == nullptr || strlen(value) == 0 || strspn(value, " \t\r\n") == strlen(value))
     {
-        ESP_LOGW(TAG, "Invalid NTP server value, defaulting to pool.ntp.org");
-        userConfig->set(key, "pool.ntp.org");
-        value = "pool.ntp.org";
+        ESP_LOGW(TAG, "Invalid NTP server value, defaulting to " NTP_SERVER);
+        userConfig->set(key, NTP_SERVER);
+        value = NTP_SERVER;
     }
     else
     {
@@ -295,9 +320,13 @@ bool helperBuiltInTTC(const std::string &key, const char *value, configSetting *
 #ifdef RATGDO32_DISCO
 bool helperVehicleThreshold(const std::string &key, const char *value, configSetting *action)
 {
+    int cm;
+    // vehicleThresholdDistance is int16_t millimeters, so more would wrap negative
+    if (!parse_int_setting(key, value, 0, INT16_MAX / 10, cm))
+        return false;
     userConfig->set(key, value);
     // set globals so takes effect immediately
-    vehicleThresholdDistance = (uint32_t)std::stoi(value) * 10; // convert centimeters to millimeters
+    vehicleThresholdDistance = (int16_t)(cm * 10); // convert centimeters to millimeters
     return true;
 }
 
@@ -347,14 +376,6 @@ bool helperHomeSpanCLI(const std::string &key, const char *value, configSetting 
     return true;
 }
 
-// Forward declarations for HomeKit accessory enable/disable functions
-extern bool enable_service_homekit_light(bool enable);
-extern bool enable_service_homekit_motion_sensor(bool enable);
-// HK-FC (fork addition): runtime add/remove of the force-close
-// GarageDoorOpener accessory + cache-refresh for forceCloseHoldMs.
-extern bool enable_service_homekit_force_close(int mode);
-extern void comms_refresh_force_close_hold_ms();
-
 bool helperLightHomeKit(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -401,7 +422,6 @@ bool helperForceCloseHoldMs(const std::string &key, const char *value, configSet
 // cache. The cached flag is read by send_force_close_release_then_maybe_retry
 // to decide whether to fire attempt 2 (false → legacy 2-attempt) or
 // terminate after the first press's release (true → single continuous hold).
-extern void comms_refresh_force_close_single_hold();
 bool helperForceCloseSingleHold(const std::string &key, const char *value, configSetting *action)
 {
     userConfig->set(key, value);
@@ -409,15 +429,6 @@ bool helperForceCloseSingleHold(const std::string &key, const char *value, confi
     return true;
 }
 #endif // ESP32
-
-// Heap buffer for one dotted-quad IPv4 setting, initialised to "0.0.0.0".
-// Owned by the settings table for the life of the program.
-static char *makeIpBuf()
-{
-    char *buf = static_cast<char *>(malloc(IP4ADDR_STRLEN_MAX));
-    strlcpy(buf, "0.0.0.0", IP4ADDR_STRLEN_MAX);
-    return buf;
-}
 
 /****************************************************************************
  * User settings class
@@ -436,19 +447,17 @@ userSettings::userSettings()
     strlcpy(device_name, default_device_name, sizeof(device_name));
     make_rfc952(device_name_rfc952, default_device_name, sizeof(device_name_rfc952));
     IRAM_START(TAG);
-    char *localIPBuf = makeIpBuf();
-    char *subnetMaskBuf = makeIpBuf();
-    char *gatewayIPBuf = makeIpBuf();
-    char *nameserverIPBuf = makeIpBuf();
-    char *syslogIPBuf = makeIpBuf();
-    char *timezoneBuf = static_cast<char *>(malloc(64));
-    *timezoneBuf = (char)0;
-    char *ntpServerBuf = static_cast<char *>(malloc(64));
-    strlcpy(ntpServerBuf, "pool.ntp.org", 64);
-    char *usernameBuf = static_cast<char *>(malloc(32));
-    strlcpy(usernameBuf, "admin", 32);
-    char *credentialsBuf = static_cast<char *>(malloc(36));
-    strlcpy(credentialsBuf, "10d3c00fa1e09696601ef113b99f8a87", 36);
+    // String settings live in these buffers for the life of the program. Static,
+    // not malloc'd: the constructor runs once, before logging is up.
+    static char localIPBuf[IP4ADDR_STRLEN_MAX] = "0.0.0.0";
+    static char subnetMaskBuf[IP4ADDR_STRLEN_MAX] = "0.0.0.0";
+    static char gatewayIPBuf[IP4ADDR_STRLEN_MAX] = "0.0.0.0";
+    static char nameserverIPBuf[IP4ADDR_STRLEN_MAX] = "0.0.0.0";
+    static char syslogIPBuf[IP4ADDR_STRLEN_MAX] = "0.0.0.0";
+    static char timezoneBuf[64] = "";
+    static char ntpServerBuf[64] = NTP_SERVER;
+    static char usernameBuf[32] = "admin";
+    static char credentialsBuf[36] = "10d3c00fa1e09696601ef113b99f8a87";
     //  key, {reboot, wifiChanged, value, fn to call}
     settings = {
         {cfg_deviceName, {false, false, (configStr){DEVICE_NAME_SIZE, default_device_name}, setDeviceName}}, // call fn to set global
@@ -461,9 +470,9 @@ userSettings::userSettings()
         {cfg_gatewayIP, {true, true, (configStr){IP4ADDR_STRLEN_MAX, gatewayIPBuf}, NULL}},
         {cfg_nameserverIP, {true, true, (configStr){IP4ADDR_STRLEN_MAX, nameserverIPBuf}, NULL}},
         {cfg_passwordRequired, {false, false, false, NULL}},
-        {cfg_wwwUsername, {false, false, (configStr){32, usernameBuf}, NULL}},
+        {cfg_wwwUsername, {false, false, (configStr){sizeof(usernameBuf), usernameBuf}, NULL}},
         //  Credentials are MD5 Hash... server.credentialHash(username, realm, "password");
-        {cfg_wwwCredentials, {false, false, (configStr){36, credentialsBuf}, NULL}},
+        {cfg_wwwCredentials, {false, false, (configStr){sizeof(credentialsBuf), credentialsBuf}, NULL}},
         {cfg_GDOSecurityType, {true, false, 2, helperGDOSecurityType}}, // call fn to reset door
         {cfg_TTCseconds, {false, false, 5, NULL}},
         {cfg_TTClight, {false, false, true, NULL}},
@@ -471,14 +480,14 @@ userSettings::userSettings()
         {cfg_LEDidle, {false, false, 0, helperLEDidle}},               // call fn to set LED object
         {cfg_motionTriggers, {false, false, 0, helperMotionTriggers}}, // call fn to enable HomeSpan service
         {cfg_enableNTP, {true, false, false, NULL}},
-        {cfg_ntpServer, {false, false, (configStr){64, ntpServerBuf}, helperNTPServer}}, // call fn to re-sync time with new NTP server
+        {cfg_ntpServer, {false, false, (configStr){sizeof(ntpServerBuf), ntpServerBuf}, helperNTPServer}}, // call fn to re-sync time with new NTP server
         {cfg_doorUpdateAt, {false, false, 0, NULL}},
         {cfg_doorOpenAt, {false, false, 0, NULL}},
         {cfg_doorCloseAt, {false, false, 0, NULL}},
         // Will contain string of region/city and POSIX code separated by semicolon...
         // For example... "America/New_York;EST5EDT,M3.2.0,M11.1.0"
         // Current maximum string length is known to be 60 chars (+ null terminator), see JavaScript console log.
-        {cfg_timeZone, {false, false, (configStr){64, timezoneBuf}, helperTimeZone}}, // call fn to set system time zone
+        {cfg_timeZone, {false, false, (configStr){sizeof(timezoneBuf), timezoneBuf}, helperTimeZone}}, // call fn to set system time zone
         {cfg_softAPmode, {true, false, false, NULL}},
         {cfg_syslogEn, {false, false, false, helperSyslogEn}}, // call fn to set globals
         {cfg_syslogIP, {false, false, (configStr){IP4ADDR_STRLEN_MAX, syslogIPBuf}, NULL}},
@@ -543,34 +552,15 @@ userSettings::userSettings()
         // `true` deserializes as int 1 (companion) automatically.
         {cfg_forceCloseHomeKit,       {false, false, (int)0, helperForceCloseHomeKit}},
         // 2-attempt per-press hold; total = 2× this + 1500 ms gap.
-        {cfg_forceCloseHoldMs,        {false, false, 3500,   helperForceCloseHoldMs}},
+        {cfg_forceCloseHoldMs,        {false, false, (int)FORCE_CLOSE_HOLD_MS_DEFAULT, helperForceCloseHoldMs}},
         // HK-FC press mechanic: false=legacy 2-attempt, true=single hold.
         {cfg_forceCloseSingleHold,    {false, false, false,  helperForceCloseSingleHold}},
         // Single-hold total continuous hold duration. Different default
         // from 2-attempt because the mechanics need different timings.
-        {cfg_forceCloseHoldMsSingle,  {false, false, 7000,   helperForceCloseHoldMs}},
+        {cfg_forceCloseHoldMsSingle,  {false, false, (int)FORCE_CLOSE_HOLD_MS_SINGLE_DEFAULT, helperForceCloseHoldMs}},
 #endif
     };
     IRAM_END(TAG);
-}
-
-void userSettings::toStdOut()
-{
-    for (const auto &it : settings)
-    {
-        if (std::holds_alternative<configStr>(it.second.value))
-        {
-            Serial.printf_P(PSTR("%s:\t%s\n"), it.first.c_str(), std::get<configStr>(it.second.value).str);
-        }
-        else if (std::holds_alternative<int>(it.second.value))
-        {
-            Serial.printf_P(PSTR("%s:\t%d\n"), it.first.c_str(), std::get<int>(it.second.value));
-        }
-        else
-        {
-            Serial.printf_P(PSTR("%s:\t%d\n"), it.first.c_str(), std::get<bool>(it.second.value));
-        }
-    }
 }
 
 void userSettings::toFile(Print &file)

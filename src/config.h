@@ -158,6 +158,8 @@ constexpr uint32_t HK_WATCHDOG_MAX_SECS         = 7200;  // /setgdo upper bound 
 constexpr uint32_t FORCE_CLOSE_HOLD_MS_MIN        = 1000;  // per-press and single-hold lower bound
 constexpr uint32_t FORCE_CLOSE_HOLD_MS_MAX        = 10000; // 2-attempt per-press upper bound
 constexpr uint32_t FORCE_CLOSE_HOLD_MS_SINGLE_MAX = 15000; // single continuous hold upper bound
+constexpr uint32_t FORCE_CLOSE_HOLD_MS_DEFAULT        = 3500; // 2-attempt per-press default
+constexpr uint32_t FORCE_CLOSE_HOLD_MS_SINGLE_DEFAULT = 7000; // single continuous hold default
 #ifdef ESP8266
 // On ESP8266 we save user config to a file in LittleFS
 constexpr char cfg_configFile[] PROGMEM = "user_config";
@@ -274,7 +276,6 @@ public:
     bool set(const std::string &key, const char *value);
     std::variant<bool, int, configStr> get(const std::string &key);
     configSetting getDetail(const std::string &key);
-    void toStdOut();
     void save();
     void load();
 #ifdef ESP8266

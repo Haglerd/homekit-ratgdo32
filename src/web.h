@@ -69,7 +69,7 @@ extern _millis_t lastDoorCloseAt;
 extern bool web_setup_done;
 
 extern void notify_new_ipv4_address();
-extern void notify_new_ipv6_address();
+extern void publish_ipv6_addresses(const char *list);
 
 enum BroadcastType : uint8_t
 {
